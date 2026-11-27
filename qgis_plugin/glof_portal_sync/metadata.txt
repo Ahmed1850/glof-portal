@@ -1,0 +1,16 @@
+[general]
+name=GLOF Portal Sync
+qgisMinimumVersion=3.16
+description=Bi-directional QGIS integration for the GLOF Portal (OGC WFS lake sync, graduated risk symbology, .qlr loader, and UAV/Planet digitized polygon upload).
+version=1.0.0
+author=NCGSA / GLOF Portal
+email=contact@glof-portal.local
+about=Connects QGIS Desktop to the Glacial Lake Outburst Flood (GLOF) Portal API. Authenticates via JWT (/auth/login), loads monitored glacial lakes from OGC WFS (/ogc/wfs) with Low/Moderate/High graduated risk styling, loads per-lake .qlr definitions (/ogc/qgis/{id}.qlr), and pushes updated polygon boundaries digitized from high-resolution imagery back to POST /lakes/{id}/geometry.
+category=Web
+tags=glof,ogc,wfs,qgis
+homepage=https://glof-portal.onrender.com/
+tracker=https://github.com/Ahmed1850/glof-portal/issues
+repository=https://github.com/Ahmed1850/glof-portal
+experimental=False
+deprecated=False
+hasProcessingProvider=no

@@ -6,9 +6,23 @@ from pathlib import Path
 from sqlalchemy import create_engine, event
 from sqlalchemy.orm import sessionmaker
 
+
+def normalize_database_url(raw_url: str) -> str:
+    """Normalize Render/Heroku `postgres://` URLs to SQLAlchemy `postgresql://`."""
+    url = (raw_url or "").strip()
+    if url.startswith("postgres://"):
+        return "postgresql://" + url[len("postgres://"):]
+    return url
+
+
+def is_postgis_url(url: str) -> bool:
+    return normalize_database_url(url).startswith("postgresql")
+
+
 # Anchor default SQLite DB to backend/glof.db so launching from root or backend/ uses the same file
 _DEFAULT_DB_PATH = (Path(__file__).resolve().parent.parent.parent / "glof.db").as_posix()
-DATABASE_URL = os.getenv("DATABASE_URL", f"sqlite:///{_DEFAULT_DB_PATH}")
+DATABASE_URL = normalize_database_url(os.getenv("DATABASE_URL", f"sqlite:///{_DEFAULT_DB_PATH}"))
+USE_POSTGIS = is_postgis_url(DATABASE_URL)
 
 # For in-memory SQLite, use a per-engine shared-cache URI with QueuePool + an anchor connection
 # so each AnyIO/TestClient thread gets its own sqlite3.Connection to the same in-memory DB.
@@ -53,7 +67,9 @@ if DATABASE_URL.startswith("sqlite") and (":memory:" in DATABASE_URL or "mode=me
 else:
     connect_args = {"check_same_thread": False} if DATABASE_URL.startswith("sqlite") else {}
     engine = create_engine(
-        DATABASE_URL, connect_args=connect_args
+        DATABASE_URL,
+        connect_args=connect_args,
+        pool_pre_ping=USE_POSTGIS,
     )
 
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)

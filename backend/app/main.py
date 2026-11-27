@@ -1,4 +1,5 @@
 import os
+from datetime import datetime, timezone
 from pathlib import Path
 
 from fastapi import FastAPI, Request
@@ -8,6 +9,7 @@ from fastapi.staticfiles import StaticFiles
 from slowapi import Limiter, _rate_limit_exceeded_handler
 from slowapi.util import get_remote_address
 from slowapi.errors import RateLimitExceeded
+from sqlalchemy import inspect, text
 
 from app.api.routers.lakes import router as lakes_router
 from app.api.routers.risk import router as risk_router
@@ -16,11 +18,13 @@ from app.api.routers.auth import router as auth_router
 from app.api.routers.early_warning import router as early_warning_router
 from app.api.routers.reports import router as reports_router
 from app.api.routers.analytics import router as analytics_router
+from app.api.routers.ogc import router as ogc_router
 from app.db.base import Base
-from app.db.session import engine, SessionLocal
+from app.db.session import engine, SessionLocal, USE_POSTGIS
 
 # IMPORTANT: import models so tables are registered
 from app.models.lake import Lake, KnownLake  # noqa: F401
+from app.models.user import User, Role  # noqa: F401
 from app.models.audit import AuditLog
 
 # ---------- Rate Limiter Setup ----------
@@ -81,8 +85,54 @@ async def log_requests(request: Request, call_next):
     return response
 
 
-# Create tables (includes known_lakes)
+def _init_postgis_extension():
+    """Ensure PostGIS extension exists when running against PostgreSQL/PostGIS."""
+    if not USE_POSTGIS:
+        return
+    try:
+        with engine.begin() as conn:
+            conn.execute(text("CREATE EXTENSION IF NOT EXISTS postgis;"))
+    except Exception as e:
+        print(f"PostGIS extension init warning: {e}")
+
+
+def _ensure_schema_columns():
+    """Idempotently add F1 spatial/audit columns to pre-existing `lakes` tables."""
+    try:
+        existing_cols = {col["name"] for col in inspect(engine).get_columns("lakes")}
+    except Exception:
+        return
+
+    if USE_POSTGIS:
+        col_defs = {
+            "boundary_geojson": "TEXT",
+            "boundary_geom": "geometry(MultiPolygon,4326)",
+            "glof_risk_index": "DOUBLE PRECISION",
+            "updated_at": "TIMESTAMP",
+            "updated_by": "VARCHAR",
+        }
+    else:
+        col_defs = {
+            "boundary_geojson": "TEXT",
+            "boundary_geom": "TEXT",
+            "glof_risk_index": "FLOAT",
+            "updated_at": "DATETIME",
+            "updated_by": "VARCHAR",
+        }
+
+    missing = [(name, sql_type) for name, sql_type in col_defs.items() if name not in existing_cols]
+    if not missing:
+        return
+
+    with engine.begin() as conn:
+        for name, sql_type in missing:
+            conn.execute(text(f"ALTER TABLE lakes ADD COLUMN {name} {sql_type}"))
+
+
+# Initialize PostGIS extension (when PostgreSQL) & create tables (includes known_lakes & users)
+_init_postgis_extension()
 Base.metadata.create_all(bind=engine)
+_ensure_schema_columns()
 
 # Include routers
 app.include_router(lakes_router)
@@ -92,31 +142,48 @@ app.include_router(auth_router)
 app.include_router(early_warning_router)
 app.include_router(reports_router)
 app.include_router(analytics_router)
+app.include_router(ogc_router)
 
 
 def _seed_and_backfill_geometries():
-    """Populate lakes when DB is empty and backfill missing WKT POINT(lon lat) geometries."""
-    from app.api.routers.lakes import KNOWN_LAKES_SEED
-    from app.utils.risk import calculate_risk
+    """Populate lakes, default analyst user, and backfill point/polygon geometries + risk index."""
+    from app.api.routers.lakes import KNOWN_LAKES_SEED, _db_geom_value
+    from app.core.auth import get_password_hash
     from app.models.lake import Lake as LakeModel, KnownLake as KnownLakeModel
+    from app.models.user import User as UserModel, Role as UserRole
+    from app.services.geometry_utils import make_geodesic_ellipse_geojson
+    from app.utils.risk import calculate_risk, compute_glof_risk_index
 
     db = SessionLocal()
     try:
         should_seed = os.getenv("SEED_ON_START", "1") in ("1", "true", "True", "yes")
+        now_utc = datetime.now(timezone.utc).replace(tzinfo=None)
         if should_seed and db.query(LakeModel).count() == 0:
             for item in KNOWN_LAKES_SEED:
-                risk = calculate_risk(item.get("area_ha") or 0)
+                area_ha = item.get("area_ha")
+                risk = calculate_risk(area_ha or 0)
+                risk_idx = compute_glof_risk_index(area_ha)
+                pt_wkt = f"POINT({item['longitude']} {item['latitude']})"
+                b_json, b_wkt = make_geodesic_ellipse_geojson(
+                    item["latitude"], item["longitude"], area_ha
+                )
                 db.add(LakeModel(
                     name=item["name"],
-                    area_ha=item.get("area_ha"),
+                    area_ha=area_ha,
                     risk_level=risk,
                     latitude=item["latitude"],
                     longitude=item["longitude"],
-                    geom=f"POINT({item['longitude']} {item['latitude']})",
+                    geom=_db_geom_value(pt_wkt),
+                    boundary_geojson=b_json,
+                    boundary_geom=_db_geom_value(b_wkt),
+                    glof_risk_index=risk_idx,
+                    updated_at=now_utc,
+                    updated_by="system_seed",
                 ))
             db.commit()
         if should_seed and db.query(KnownLakeModel).count() == 0:
             for item in KNOWN_LAKES_SEED:
+                pt_wkt = f"POINT({item['longitude']} {item['latitude']})"
                 db.add(KnownLakeModel(
                     name=item["name"],
                     latitude=item["latitude"],
@@ -124,19 +191,42 @@ def _seed_and_backfill_geometries():
                     area_ha=item.get("area_ha"),
                     district=item.get("district"),
                     source="manual",
-                    geom=f"POINT({item['longitude']} {item['latitude']})",
+                    geom=_db_geom_value(pt_wkt),
                 ))
             db.commit()
 
-        # Backfill missing WKT geom strings on existing rows
+        if should_seed and db.query(UserModel).count() == 0:
+            default_user = (os.getenv("GLOF_DEFAULT_USER") or "analyst").strip() or "analyst"
+            default_pass = os.getenv("GLOF_DEFAULT_PASSWORD") or "glof-analyst-2026"
+            db.add(UserModel(
+                username=default_user,
+                hashed_password=get_password_hash(default_pass),
+                role=UserRole.ANALYST,
+            ))
+            db.commit()
+
+        # Backfill missing WKT points, geodesic polygons, and glof_risk_index on existing rows
         updated = 0
-        for row in db.query(LakeModel).filter(LakeModel.geom.is_(None)).all():
+        for row in db.query(LakeModel).all():
             if row.latitude is not None and row.longitude is not None:
-                row.geom = f"POINT({row.longitude} {row.latitude})"
+                if row.geom is None:
+                    row.geom = _db_geom_value(f"POINT({row.longitude} {row.latitude})")
+                    updated += 1
+                if not row.boundary_geojson or row.boundary_geom is None:
+                    b_json, b_wkt = make_geodesic_ellipse_geojson(
+                        row.latitude, row.longitude, row.area_ha
+                    )
+                    if not row.boundary_geojson:
+                        row.boundary_geojson = b_json
+                    if row.boundary_geom is None:
+                        row.boundary_geom = _db_geom_value(b_wkt)
+                    updated += 1
+            if row.glof_risk_index is None:
+                row.glof_risk_index = compute_glof_risk_index(row.area_ha)
                 updated += 1
         for row in db.query(KnownLakeModel).filter(KnownLakeModel.geom.is_(None)).all():
             if row.latitude is not None and row.longitude is not None:
-                row.geom = f"POINT({row.longitude} {row.latitude})"
+                row.geom = _db_geom_value(f"POINT({row.longitude} {row.latitude})")
                 updated += 1
         if updated:
             db.commit()
@@ -217,7 +307,7 @@ if STATIC_DIR.is_dir():
 
     @app.get("/{full_path:path}")
     def spa_fallback(full_path: str):
-        if full_path.startswith(("lakes", "gee", "risk", "reports", "analytics", "auth", "early-warning", "docs", "openapi", "redoc", "health", "api", "assets", "weather")):
+        if full_path.startswith(("lakes", "gee", "risk", "reports", "analytics", "auth", "early-warning", "ogc", "docs", "openapi", "redoc", "health", "api", "assets", "weather")):
             return JSONResponse({"detail": "Not found"}, status_code=404)
         candidate = STATIC_DIR / full_path
         if candidate.is_file():

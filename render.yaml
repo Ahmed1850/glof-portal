@@ -1,5 +1,8 @@
 # Free single service: API + UI
 # Python runtime does not include Node — install via nvm during build.
+# Dual-mode DB: defaults to SQLite on Render free tier; to enable managed PostGIS,
+# provision a Render PostgreSQL database with PostGIS and set DATABASE_URL
+# (postgres:// URLs are automatically normalized to postgresql:// at startup).
 services:
   - type: web
     name: glof-portal

@@ -1,4 +1,4 @@
-import { motion } from 'framer-motion';
+import { motion, useReducedMotion } from 'framer-motion';
 import { IconMountain, IconSatellite, IconGlobe, IconPulseDot, IconShield, IconInfo } from './Icons';
 import {
   easeOut,
@@ -182,15 +182,16 @@ const SHOWCASE_CAPABILITIES = [
 ];
 
 export default function LandingPage({ onLaunch, onEnter, stats, telemetry }) {
+  const prefersReduced = useReducedMotion();
   const handleEnter = onLaunch || onEnter || (() => {});
   const resolvedStats = stats || telemetry || {};
   const edgePad = 'clamp(16px, 4vw, 56px)';
 
   return (
     <motion.div
-      initial={{ opacity: 0 }}
+      initial={prefersReduced ? false : { opacity: 0 }}
       animate={{ opacity: 1 }}
-      transition={{ duration: 0.5 }}
+      transition={{ duration: prefersReduced ? 0 : 0.5 }}
       style={{
         minHeight: '100vh',
         background: 'var(--void, #060b13)',
@@ -204,10 +205,14 @@ export default function LandingPage({ onLaunch, onEnter, stats, telemetry }) {
     >
       {/* Ambient radial glow */}
       <motion.div
-        animate={{
-          opacity: [0.75, 1, 0.75],
-          scale: [1, 1.03, 1],
-        }}
+        animate={
+          prefersReduced
+            ? undefined
+            : {
+                opacity: [0.75, 1, 0.75],
+                scale: [1, 1.03, 1],
+              }
+        }
         transition={{ duration: 8, repeat: Infinity, ease: 'easeInOut' }}
         style={{
           position: 'absolute', inset: 0, pointerEvents: 'none',
@@ -227,9 +232,9 @@ export default function LandingPage({ onLaunch, onEnter, stats, telemetry }) {
 
       {/* Telemetry ticker */}
       <motion.div
-        initial={{ y: -20, opacity: 0 }}
+        initial={prefersReduced ? false : { y: -20, opacity: 0 }}
         animate={{ y: 0, opacity: 1 }}
-        transition={{ duration: 0.45, ease: easeOut }}
+        transition={{ duration: prefersReduced ? 0 : 0.45, ease: easeOut }}
         className="mono-label"
         style={{
           position: 'relative', zIndex: 10, display: 'flex', alignItems: 'center', gap: 10,
@@ -259,9 +264,9 @@ export default function LandingPage({ onLaunch, onEnter, stats, telemetry }) {
 
       {/* Navbar */}
       <motion.header
-        initial={{ y: -16, opacity: 0 }}
+        initial={prefersReduced ? false : { y: -16, opacity: 0 }}
         animate={{ y: 0, opacity: 1 }}
-        transition={{ duration: 0.5, delay: 0.08, ease: easeOut }}
+        transition={{ duration: prefersReduced ? 0 : 0.5, delay: prefersReduced ? 0 : 0.08, ease: easeOut }}
         style={{
           display: 'flex', justifyContent: 'space-between', alignItems: 'center',
           padding: `20px ${edgePad}`, position: 'relative', zIndex: 10, gap: 12, flexWrap: 'wrap',
@@ -312,7 +317,7 @@ export default function LandingPage({ onLaunch, onEnter, stats, telemetry }) {
       }}>
         <motion.div
           variants={staggerContainer}
-          initial="hidden"
+          initial={prefersReduced ? false : 'hidden'}
           animate="show"
         >
           <motion.div

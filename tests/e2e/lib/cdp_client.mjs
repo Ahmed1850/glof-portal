@@ -77,6 +77,8 @@ export class CdpBrowser {
     this.consoleErrors = [];
     this.sameOriginServerErrors = [];
     this.apiResponses = [];
+    this.downloads = [];
+    this._downloadMap = new Map();
     this._blockedPatterns = [];
     this._loadWaiters = [];
   }
@@ -257,6 +259,31 @@ export class CdpBrowser {
           this.sameOriginServerErrors.push({ url, status });
         }
       }
+    } else if (method === 'Browser.downloadWillBegin') {
+      const entry = {
+        guid: params.guid || '',
+        url: params.url || '',
+        suggestedFilename: params.suggestedFilename || '',
+        state: 'inProgress',
+        receivedBytes: 0,
+        totalBytes: 0,
+        filePath: '',
+        timestamp: Date.now(),
+      };
+      if (entry.guid) {
+        this._downloadMap.set(entry.guid, entry);
+      }
+      this.downloads.push(entry);
+    } else if (method === 'Browser.downloadProgress') {
+      const entry = params.guid ? this._downloadMap.get(params.guid) : null;
+      if (entry) {
+        entry.state = params.state || entry.state;
+        entry.receivedBytes = Number(params.receivedBytes ?? entry.receivedBytes);
+        entry.totalBytes = Number(params.totalBytes ?? entry.totalBytes);
+        if (params.filePath) {
+          entry.filePath = params.filePath;
+        }
+      }
     } else if (method === 'Fetch.requestPaused') {
       const reqId = params.requestId;
       const url = params.request?.url || '';
@@ -301,6 +328,132 @@ export class CdpBrowser {
     this.consoleErrors = [];
     this.sameOriginServerErrors = [];
     this.apiResponses = [];
+    this.downloads = [];
+    this._downloadMap.clear();
+    if (this.downloadDir && fs.existsSync(this.downloadDir)) {
+      try {
+        for (const entry of fs.readdirSync(this.downloadDir)) {
+          fs.rmSync(path.join(this.downloadDir, entry), {
+            force: true,
+            recursive: true,
+          });
+        }
+      } catch {
+        // Ignore transient Windows file locks
+      }
+    }
+  }
+
+  async waitForDownload({ filenamePattern = null, timeoutMs = 15000, minTimestamp = 0 } = {}) {
+    const re = filenamePattern
+      ? filenamePattern instanceof RegExp
+        ? filenamePattern
+        : new RegExp(filenamePattern, 'i')
+      : null;
+    const deadline = Date.now() + timeoutMs;
+
+    while (Date.now() < deadline) {
+      // 0. Fail fast if a matching download was canceled
+      const canceledEntry = [...this.downloads].reverse().find((d) => {
+        if (minTimestamp && d.timestamp < minTimestamp) return false;
+        if (d.state !== 'canceled') return false;
+        const name = d.suggestedFilename || (d.filePath ? path.basename(d.filePath) : '');
+        return !re || !name || re.test(name);
+      });
+      if (canceledEntry) {
+        throw new Error(
+          `Download canceled (${canceledEntry.suggestedFilename || canceledEntry.guid || 'unknown'})`,
+        );
+      }
+
+      // 1. Check CDP tracked completed downloads
+      const completedEntry = [...this.downloads].reverse().find((d) => {
+        if (minTimestamp && d.timestamp < minTimestamp) return false;
+        if (d.state !== 'completed') return false;
+        const name = d.suggestedFilename || (d.filePath ? path.basename(d.filePath) : '');
+        return !re || re.test(name);
+      });
+
+      if (completedEntry) {
+        const directCandidates = [
+          completedEntry.filePath || '',
+          completedEntry.guid ? path.join(this.downloadDir, completedEntry.guid) : '',
+          completedEntry.suggestedFilename
+            ? path.join(this.downloadDir, completedEntry.suggestedFilename)
+            : '',
+        ].filter(Boolean);
+
+        for (const candidatePath of directCandidates) {
+          if (fs.existsSync(candidatePath)) {
+            try {
+              const st = fs.statSync(candidatePath);
+              if (st.isFile() && st.size > 0) {
+                return {
+                  filename: completedEntry.suggestedFilename || path.basename(candidatePath),
+                  filePath: candidatePath,
+                  size: st.size,
+                  url: completedEntry.url || '',
+                  guid: completedEntry.guid || '',
+                };
+              }
+            } catch {
+              // File may still be finalizing
+            }
+          }
+        }
+      }
+
+      // 2. Check physical files in downloadDir (ignoring partial .crdownload / .tmp)
+      if (fs.existsSync(this.downloadDir)) {
+        const entries = fs.readdirSync(this.downloadDir);
+        const candidates = [];
+        for (const name of entries) {
+          if (name.endsWith('.crdownload') || name.endsWith('.tmp') || name.startsWith('.')) {
+            continue;
+          }
+          if (re && !re.test(name)) continue;
+          const fullPath = path.join(this.downloadDir, name);
+          try {
+            const st = fs.statSync(fullPath);
+            if (!st.isFile() || st.size <= 0) continue;
+            if (minTimestamp && st.mtimeMs < minTimestamp) continue;
+            candidates.push({ filename: name, filePath: fullPath, size: st.size, mtimeMs: st.mtimeMs });
+          } catch {
+            // File may still be moving from .crdownload
+          }
+        }
+        if (candidates.length > 0) {
+          candidates.sort((a, b) => b.mtimeMs - a.mtimeMs);
+          const newest = candidates[0];
+          return {
+            filename: newest.filename,
+            filePath: newest.filePath,
+            size: newest.size,
+            url: completedEntry?.url || '',
+            guid: completedEntry?.guid || '',
+          };
+        }
+      }
+
+      await sleep(120);
+    }
+
+    // Clean up any leftover partial downloads on timeout
+    if (this.downloadDir && fs.existsSync(this.downloadDir)) {
+      try {
+        for (const entry of fs.readdirSync(this.downloadDir)) {
+          if (entry.endsWith('.crdownload') || entry.endsWith('.tmp')) {
+            fs.rmSync(path.join(this.downloadDir, entry), { force: true });
+          }
+        }
+      } catch {
+        // Ignore cleanup failures
+      }
+    }
+
+    throw new Error(
+      `Timed out after ${timeoutMs}ms waiting for download${filenamePattern ? ` matching ${filenamePattern}` : ''} in ${this.downloadDir}`,
+    );
   }
 
   async setReducedMotion(enabled = true) {
@@ -613,7 +766,18 @@ export class CdpBrowser {
       killProcessTreeWindows(this.proc.pid);
     }
     if (this.ownsUserDataDir && fs.existsSync(this.userDataDir)) {
-      fs.rmSync(this.userDataDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+      try {
+        fs.rmSync(this.userDataDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+      } catch {
+        // Ignore residual Windows Crashpad file locks on teardown
+      }
+    }
+    if (this.downloadDir && fs.existsSync(this.downloadDir)) {
+      try {
+        fs.rmSync(this.downloadDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 150 });
+      } catch {
+        // Ignore residual Windows file locks on teardown
+      }
     }
   }
 }

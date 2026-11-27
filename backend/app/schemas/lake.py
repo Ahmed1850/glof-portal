@@ -1,5 +1,7 @@
-from typing import Optional
-from pydantic import BaseModel, ConfigDict
+from datetime import datetime
+from typing import Any, Optional
+from pydantic import BaseModel, ConfigDict, field_validator
+from app.models.lake import lake_point_wkt
 
 
 class LakeBase(BaseModel):
@@ -18,5 +20,15 @@ class Lake(LakeBase):
     id: int
     risk_level: str
     geom: Optional[str] = None
+    boundary_geojson: Optional[str] = None
+    glof_risk_index: Optional[float] = None
+    updated_at: Optional[datetime] = None
+    updated_by: Optional[str] = None
+
+    @field_validator("geom", mode="before")
+    @classmethod
+    def _coerce_geom_wkt(cls, v: Any, info: Any) -> Optional[str]:
+        data = getattr(info, "data", {}) or {}
+        return lake_point_wkt(v, data.get("latitude"), data.get("longitude"))
 
     model_config = ConfigDict(from_attributes=True)

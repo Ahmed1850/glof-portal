@@ -1,4 +1,4 @@
-"""Opaque-box E2E API test suite (Features 1-10, Tiers 1-4) for GLOF Portal."""
+"""Opaque-box E2E API test suite (Features 1-13, Tiers 1-4) for GLOF Portal."""
 
 from __future__ import annotations
 
@@ -6,9 +6,11 @@ import csv
 import io
 import os
 import re
+import struct
 import sys
 import time
 import unittest
+import xml.etree.ElementTree as ET
 from collections import defaultdict, deque
 from pathlib import Path
 from typing import Any, Optional
@@ -135,6 +137,204 @@ class BaseApiTestCase(unittest.TestCase):
     def create_probe_lake(self, payload: dict[str, Any]) -> httpx.Response:
         self.pacer.acquire("create_lake", 10)
         return self.client.post("/lakes/", json=payload)
+
+    def get_auth_headers(
+        self,
+        username: Optional[str] = None,
+        password: Optional[str] = None,
+    ) -> dict[str, str]:
+        user = username or os.getenv("GLOF_DEFAULT_USER", "analyst")
+        pwd = password or os.getenv("GLOF_DEFAULT_PASSWORD", "glof-analyst-2026")
+        resp = self.client.post(
+            "/auth/login",
+            data={"username": user, "password": pwd},
+        )
+        if (
+            resp.status_code != 200
+            and username is None
+            and ApiE2EContext.db_path is not None
+        ):
+            seed_user_in_sqlite(
+                ApiE2EContext.db_path,
+                username="e2e_gis_op",
+                password="GisSecret123!",
+                role="ANALYST",
+            )
+            resp = self.client.post(
+                "/auth/login",
+                data={"username": "e2e_gis_op", "password": "GisSecret123!"},
+            )
+        self.assertEqual(
+            resp.status_code,
+            200,
+            f"POST /auth/login failed ({resp.status_code}): {resp.text}",
+        )
+        token = resp.json().get("access_token", "")
+        self.assertEqual(len(token.split(".")), 3, f"Invalid JWT token: {token!r}")
+        return {"Authorization": f"Bearer {token}"}
+
+    def _assert_valid_png(
+        self,
+        resp: httpx.Response,
+        expected_size: Optional[tuple[int, int]] = None,
+    ) -> None:
+        from PIL import Image
+
+        self.assertEqual(resp.status_code, 200, resp.text)
+        ctype = resp.headers.get("content-type", "").lower()
+        self.assertTrue(
+            ctype.startswith("image/png"),
+            f"Expected image/png content-type, got {ctype!r}",
+        )
+        self.assertTrue(
+            resp.content.startswith(b"\x89PNG\r\n\x1a\n"),
+            "Response bytes missing PNG magic signature",
+        )
+        self.assertIn(b"IEND", resp.content, "Response bytes missing PNG IEND chunk")
+        self.assertGreaterEqual(len(resp.content), 24)
+        if expected_size is not None:
+            width, height = struct.unpack(">II", resp.content[16:24])
+            self.assertEqual((width, height), expected_size)
+
+        with Image.open(io.BytesIO(resp.content)) as img_verify:
+            img_verify.verify()
+        with Image.open(io.BytesIO(resp.content)) as img_load:
+            img_load.load()
+            self.assertEqual(img_load.format, "PNG")
+            if expected_size is not None:
+                self.assertEqual(img_load.size, expected_size)
+
+    def _assert_polygon_ring_matches(
+        self,
+        geom: dict[str, Any],
+        expected_ring: list[list[float]],
+        places: int = 4,
+    ) -> None:
+        gtype = geom.get("type")
+        self.assertIn(gtype, ("Polygon", "MultiPolygon"))
+        coords = geom.get("coordinates") or []
+        ring = coords[0] if gtype == "Polygon" else coords[0][0]
+        self.assertEqual(len(ring), len(expected_ring), f"Vertex count mismatch: {ring} vs {expected_ring}")
+        self.assertEqual(ring[0], ring[-1], "Persisted polygon ring is not closed")
+
+        exp_lons = [p[0] for p in expected_ring]
+        exp_lats = [p[1] for p in expected_ring]
+        got_lons = [p[0] for p in ring]
+        got_lats = [p[1] for p in ring]
+        self.assertAlmostEqual(min(got_lons), min(exp_lons), places=places)
+        self.assertAlmostEqual(max(got_lons), max(exp_lons), places=places)
+        self.assertAlmostEqual(min(got_lats), min(exp_lats), places=places)
+        self.assertAlmostEqual(max(got_lats), max(exp_lats), places=places)
+
+        fwd_match = all(
+            abs(got[0] - exp[0]) < 10 ** (-places) and abs(got[1] - exp[1]) < 10 ** (-places)
+            for got, exp in zip(ring, expected_ring)
+        )
+        rev_expected = list(reversed(expected_ring))
+        rev_match = all(
+            abs(got[0] - exp[0]) < 10 ** (-places) and abs(got[1] - exp[1]) < 10 ** (-places)
+            for got, exp in zip(ring, rev_expected)
+        )
+        self.assertTrue(
+            fwd_match or rev_match,
+            f"Persisted vertices {ring} do not match submitted vertices {expected_ring}",
+        )
+
+    def _sample_polygon(
+        self,
+        center_lat: float = 35.10,
+        center_lon: float = 73.10,
+        dlat: float = 0.005,
+        dlon: float = 0.006,
+    ) -> dict[str, Any]:
+        ring = [
+            [round(center_lon - dlon, 6), round(center_lat - dlat, 6)],
+            [round(center_lon + dlon, 6), round(center_lat - dlat, 6)],
+            [round(center_lon + dlon, 6), round(center_lat + dlat, 6)],
+            [round(center_lon - dlon, 6), round(center_lat + dlat, 6)],
+            [round(center_lon - dlon, 6), round(center_lat - dlat, 6)],
+        ]
+        return {"type": "Polygon", "coordinates": [ring]}
+
+    def _assert_valid_qlr_response(self, resp: httpx.Response, lake_id: int) -> None:
+        self.assertEqual(resp.status_code, 200, resp.text)
+        self.assertIn("xml", resp.headers.get("content-type", "").lower())
+        disp = resp.headers.get("content-disposition", "")
+        self.assertIn(f"glof_lake_{lake_id}.qlr", disp)
+        text = resp.text
+        self.assertIn("<!DOCTYPE qgis-layer-definition>", text)
+        root = ET.fromstring(text)
+        self.assertEqual(root.tag, "qlr")
+
+        providers = [el.text or "" for el in root.findall(".//provider")]
+        self.assertTrue(any("WFS" in p.upper() for p in providers), f"Missing WFS provider in {providers}")
+
+        datasources = [el.text or "" for el in root.findall(".//datasource")]
+        ds_joined = " ".join(datasources)
+        self.assertIn("/ogc/wfs", ds_joined)
+        self.assertIn("glof:glacial_lakes", ds_joined)
+        self.assertIn("EPSG:4326", ds_joined)
+
+        renderers = root.findall(".//renderer-v2")
+        grad = next(
+            (
+                r
+                for r in renderers
+                if r.attrib.get("type") == "graduatedSymbol"
+                and r.attrib.get("attr") == "glof_risk_index"
+            ),
+            None,
+        )
+        self.assertIsNotNone(grad, "Missing graduatedSymbol renderer-v2 on glof_risk_index")
+        assert grad is not None
+        ranges = grad.findall(".//range")
+        self.assertGreaterEqual(len(ranges), 3)
+
+        # Build <symbol name="..."> -> color mapping from renderer-v2
+        symbol_colors: dict[str, str] = {}
+        for sym in grad.findall(".//symbol"):
+            sname = sym.attrib.get("name", "")
+            color_tokens: list[str] = []
+            if sym.attrib.get("color"):
+                color_tokens.append(sym.attrib["color"].lower())
+            for prop in sym.findall(".//prop"):
+                if prop.attrib.get("k") == "color":
+                    color_tokens.append((prop.attrib.get("v") or "").lower())
+            for opt in sym.findall(".//Option"):
+                if opt.attrib.get("name") == "color":
+                    color_tokens.append((opt.attrib.get("value") or "").lower())
+            for cel in sym.findall(".//color"):
+                if cel.text:
+                    color_tokens.append(cel.text.strip().lower())
+            symbol_colors[sname] = " ".join(color_tokens)
+
+        parsed_ranges: list[tuple[float, float, str]] = []
+        for rng in ranges:
+            lower = float(rng.attrib["lower"])
+            upper = float(rng.attrib["upper"])
+            sym_ref = rng.attrib.get("symbol", "")
+            parsed_ranges.append((lower, upper, symbol_colors.get(sym_ref, "")))
+
+        low_r = next((r for r in parsed_ranges if r[0] >= 0.0 and r[1] <= 40.01), None)
+        mod_r = next((r for r in parsed_ranges if r[0] >= 39.99 and r[1] <= 70.01), None)
+        high_r = next((r for r in parsed_ranges if r[0] >= 69.99 and r[1] <= 100.01), None)
+        self.assertIsNotNone(low_r, f"Missing Low (0-40) <range> in {parsed_ranges}")
+        self.assertIsNotNone(mod_r, f"Missing Moderate (40-70) <range> in {parsed_ranges}")
+        self.assertIsNotNone(high_r, f"Missing High (70-100) <range> in {parsed_ranges}")
+        assert low_r is not None and mod_r is not None and high_r is not None
+
+        def _is_green(c: str) -> bool:
+            return "#22c55e" in c or "34,197,94" in c
+
+        def _is_yellow(c: str) -> bool:
+            return "#eab308" in c or "234,179,8" in c
+
+        def _is_red(c: str) -> bool:
+            return "#ef4444" in c or "239,68,68" in c
+
+        self.assertTrue(_is_green(low_r[2]) and not _is_red(low_r[2]), f"Low range must map to Green, got {low_r}")
+        self.assertTrue(_is_yellow(mod_r[2]), f"Moderate range must map to Yellow, got {mod_r}")
+        self.assertTrue(_is_red(high_r[2]) and not _is_green(high_r[2]), f"High range must map to Red, got {high_r}")
 
 
 # ==============================================================================
@@ -913,6 +1113,382 @@ class TestApiTier1Showcase(BaseApiTestCase):
 
 
 # ==============================================================================
+# TIER 1 — OGC SERVICES, GEOMETRY PERSISTENCE, .QLR & R1 BRIDGES
+# ==============================================================================
+@unittest.skipUnless(tier_enabled(1), "Tier 1 disabled via GLOF_E2E_TIER")
+@unittest.skipIf(IS_BASELINE, "Baseline mode: OGC/QGIS/R1 bridges not active")
+class TestApiTier1OgcAndQgis(BaseApiTestCase):
+    """Tier 1 happy-path API tests for OGC WFS/WMS/XYZ, Geometry Sync, .qlr, and R1 bridges."""
+
+    # --- OGC WFS ---
+    def test_t1_f11_01_wfs_get_capabilities_xml(self) -> None:
+        resp = self.client.get(
+            "/ogc/wfs",
+            params={"SERVICE": "WFS", "REQUEST": "GetCapabilities"},
+        )
+        self.assertEqual(resp.status_code, 200, resp.text)
+        self.assertIn("xml", resp.headers.get("content-type", "").lower())
+        root = ET.fromstring(resp.text)
+        self.assertTrue(root.tag.endswith("WFS_Capabilities"), f"Unexpected tag {root.tag}")
+        self.assertIn("glof:glacial_lakes", resp.text)
+        self.assertIn("GetFeature", resp.text)
+
+        # Case-insensitive query params
+        resp_lower = self.client.get(
+            "/ogc/wfs",
+            params={"service": "wfs", "request": "getcapabilities"},
+        )
+        self.assertEqual(resp_lower.status_code, 200, resp_lower.text)
+        ET.fromstring(resp_lower.text)
+
+    def test_t1_f11_02_wfs_describe_feature_type_xsd(self) -> None:
+        resp = self.client.get(
+            "/ogc/wfs",
+            params={
+                "SERVICE": "WFS",
+                "REQUEST": "DescribeFeatureType",
+                "TYPENAME": "glof:glacial_lakes",
+            },
+        )
+        self.assertEqual(resp.status_code, 200, resp.text)
+        self.assertIn("xml", resp.headers.get("content-type", "").lower())
+        ET.fromstring(resp.text)
+        for field_name in ("glof_risk_index", "area_ha", "risk_level"):
+            self.assertIn(field_name, resp.text)
+
+    def test_t1_f11_03_wfs_get_feature_geojson_polygons(self) -> None:
+        resp = self.client.get(
+            "/ogc/wfs",
+            params={
+                "SERVICE": "WFS",
+                "REQUEST": "GetFeature",
+                "TYPENAME": "glof:glacial_lakes",
+            },
+        )
+        self.assertEqual(resp.status_code, 200, resp.text)
+        data = resp.json()
+        self.assertEqual(data.get("type"), "FeatureCollection")
+        features = data.get("features", [])
+        self.assertGreaterEqual(len(features), 46)
+
+        for feat in features[:10]:
+            geom = feat["geometry"]
+            self.assertIn(geom["type"], ("Polygon", "MultiPolygon"))
+            outer_ring = (
+                geom["coordinates"][0]
+                if geom["type"] == "Polygon"
+                else geom["coordinates"][0][0]
+            )
+            self.assertGreaterEqual(len(outer_ring), 4)
+            self.assertEqual(outer_ring[0], outer_ring[-1])
+
+            props = feat["properties"]
+            for key in (
+                "id",
+                "name",
+                "area_ha",
+                "risk_level",
+                "glof_risk_index",
+                "latitude",
+                "longitude",
+                "basin_id",
+                "updated_at",
+            ):
+                self.assertIn(key, props)
+            self.assertTrue(0 <= float(props["glof_risk_index"]) <= 100)
+
+    def test_t1_f11_04_wfs_get_feature_gml_and_filters(self) -> None:
+        r_gml = self.client.get(
+            "/ogc/wfs",
+            params={
+                "SERVICE": "WFS",
+                "REQUEST": "GetFeature",
+                "TYPENAME": "glof:glacial_lakes",
+                "LAKE_ID": 1,
+                "OUTPUTFORMAT": "application/gml+xml",
+            },
+        )
+        self.assertEqual(r_gml.status_code, 200, r_gml.text)
+        self.assertIn("xml", r_gml.headers.get("content-type", "").lower())
+        ET.fromstring(r_gml.text)
+        self.assertIn("Attabad", r_gml.text)
+
+        r_lake = self.client.get(
+            "/ogc/wfs",
+            params={"service": "wfs", "request": "getfeature", "lake_id": 1},
+        )
+        self.assertEqual(r_lake.status_code, 200, r_lake.text)
+        feats = r_lake.json().get("features", [])
+        self.assertEqual(len(feats), 1)
+        self.assertEqual(feats[0]["properties"]["id"], 1)
+        self.assertEqual(feats[0]["properties"]["name"], "Attabad Lake")
+
+        # WFS 2.0.0 plural TYPENAMES=glof:glacial_lakes check
+        r_v2 = self.client.get(
+            "/ogc/wfs",
+            params={
+                "SERVICE": "WFS",
+                "VERSION": "2.0.0",
+                "REQUEST": "GetFeature",
+                "TYPENAMES": "glof:glacial_lakes",
+                "LAKE_ID": 1,
+            },
+        )
+        self.assertEqual(r_v2.status_code, 200, r_v2.text)
+        v2_feats = r_v2.json().get("features", [])
+        self.assertEqual(len(v2_feats), 1)
+        self.assertEqual(v2_feats[0]["properties"]["id"], 1)
+        self.assertIn(v2_feats[0]["geometry"]["type"], ("Polygon", "MultiPolygon"))
+
+        r_bbox = self.client.get(
+            "/ogc/wfs",
+            params={
+                "SERVICE": "WFS",
+                "REQUEST": "GetFeature",
+                "BBOX": "74.5,36.1,75.2,36.6",
+            },
+        )
+        self.assertEqual(r_bbox.status_code, 200, r_bbox.text)
+        bbox_feats = r_bbox.json().get("features", [])
+        self.assertGreaterEqual(len(bbox_feats), 1)
+        for bf in bbox_feats:
+            p = bf["properties"]
+            self.assertTrue(74.4 <= float(p["longitude"]) <= 75.3)
+            self.assertTrue(36.0 <= float(p["latitude"]) <= 36.7)
+
+    def test_t1_f11_05_spa_fallback_ogc_404(self) -> None:
+        resp = self.client.get("/ogc/__e2e_nonexistent__")
+        self.assertEqual(resp.status_code, 404)
+        self.assertIn("application/json", resp.headers.get("content-type", "").lower())
+        self.assertEqual(str(resp.json().get("detail", "")).lower(), "not found")
+
+    # --- OGC WMS & XYZ Tiles ---
+    def test_t1_f12_01_wms_get_capabilities_xml(self) -> None:
+        resp = self.client.get(
+            "/ogc/wms",
+            params={"SERVICE": "WMS", "REQUEST": "GetCapabilities"},
+        )
+        self.assertEqual(resp.status_code, 200, resp.text)
+        self.assertIn("xml", resp.headers.get("content-type", "").lower())
+        ET.fromstring(resp.text)
+        for layer_name in ("inundation_zones", "bathymetry", "satellite_basemap"):
+            self.assertIn(layer_name, resp.text)
+
+    def test_t1_f12_02_wms_get_map_png_all_layers(self) -> None:
+        crs_boxes = (
+            ("EPSG:4326", "74.5,36.1,75.2,36.6"),
+            ("EPSG:3857", "8293300,4314000,8371200,4383500"),
+        )
+        for layer in ("inundation_zones", "bathymetry", "satellite_basemap"):
+            for crs, bbox in crs_boxes:
+                resp = self.client.get(
+                    "/ogc/wms",
+                    params={
+                        "SERVICE": "WMS",
+                        "REQUEST": "GetMap",
+                        "LAYERS": layer,
+                        "BBOX": bbox,
+                        "WIDTH": 256,
+                        "HEIGHT": 256,
+                        "SRS": crs,
+                        "CRS": crs,
+                        "FORMAT": "image/png",
+                        "TRANSPARENT": "TRUE",
+                    },
+                )
+                self._assert_valid_png(resp, (256, 256))
+
+    def test_t1_f12_03_xyz_tiles_png_all_layers(self) -> None:
+        for layer in ("inundation_zones", "bathymetry", "satellite_basemap"):
+            resp = self.client.get(f"/ogc/tiles/{layer}/9/362/200.png")
+            self._assert_valid_png(resp, (256, 256))
+
+    # --- Auth & Geometry Persistence ---
+    def test_t1_f13_01_default_seeded_analyst_login(self) -> None:
+        user = os.getenv("GLOF_DEFAULT_USER", "analyst")
+        pwd = os.getenv("GLOF_DEFAULT_PASSWORD", "glof-analyst-2026")
+        resp = self.client.post("/auth/login", data={"username": user, "password": pwd})
+        self.assertEqual(resp.status_code, 200, resp.text)
+        body = resp.json()
+        self.assertEqual(body.get("token_type"), "bearer")
+        self.assertEqual(len(body.get("access_token", "").split(".")), 3)
+
+    def test_t1_f13_02_post_and_put_geometry_updates_lake(self) -> None:
+        headers = self.get_auth_headers()
+        r_create = self.create_probe_lake(
+            {
+                "name": "E2E_PROBE_GeomSync",
+                "area_ha": 12.0,
+                "latitude": 35.10,
+                "longitude": 73.10,
+            }
+        )
+        self.assertEqual(r_create.status_code, 200, r_create.text)
+        lid = r_create.json()["id"]
+        try:
+            poly1 = self._sample_polygon(center_lat=35.12, center_lon=73.14, dlat=0.004, dlon=0.005)
+            r_post = self.client.post(f"/lakes/{lid}/geometry", json=poly1, headers=headers)
+            self.assertEqual(r_post.status_code, 200, r_post.text)
+            body1 = r_post.json()
+            self.assertGreater(body1["area_ha"], 0)
+            self.assertAlmostEqual(body1["latitude"], 35.12, places=2)
+            self.assertAlmostEqual(body1["longitude"], 73.14, places=2)
+            self.assertRegex(body1.get("geom") or "", r"^POINT\(")
+            self.assertTrue(0 <= float(body1["glof_risk_index"]) <= 100)
+            self.assertTrue(body1.get("updated_by"))
+            self.assertTrue(body1.get("boundary_geojson"))
+
+            # Verify PUT with GeoJSON Feature wrapper and larger polygon
+            poly2 = self._sample_polygon(center_lat=35.15, center_lon=73.18, dlat=0.008, dlon=0.009)
+            r_put = self.client.put(
+                f"/lakes/{lid}/geometry",
+                json={"type": "Feature", "geometry": poly2, "properties": {"source": "uav"}},
+                headers=headers,
+            )
+            self.assertEqual(r_put.status_code, 200, r_put.text)
+            body2 = r_put.json()
+            self.assertGreater(body2["area_ha"], body1["area_ha"])
+            self.assertAlmostEqual(body2["latitude"], 35.15, places=2)
+            self.assertRegex(body2.get("geom") or "", r"^POINT\(")
+
+            # Verify MultiPolygon accepted and reflected in WFS GetFeature
+            mpoly_base = self._sample_polygon(35.16, 73.19, 0.006, 0.007)
+            mpoly = {
+                "type": "MultiPolygon",
+                "coordinates": [mpoly_base["coordinates"]],
+            }
+            r_mp = self.client.post(f"/lakes/{lid}/geometry", json=mpoly, headers=headers)
+            self.assertEqual(r_mp.status_code, 200, r_mp.text)
+
+            r_wfs = self.client.get(
+                "/ogc/wfs",
+                params={"SERVICE": "WFS", "REQUEST": "GetFeature", "LAKE_ID": lid},
+            )
+            self.assertEqual(r_wfs.status_code, 200, r_wfs.text)
+            feats = r_wfs.json().get("features", [])
+            self.assertEqual(len(feats), 1)
+            self._assert_polygon_ring_matches(feats[0]["geometry"], mpoly_base["coordinates"][0])
+            self.assertAlmostEqual(feats[0]["properties"]["latitude"], 35.16, places=2)
+        finally:
+            self.assertEqual(self.delete_probe_lake(lid).status_code, 200)
+
+    # --- Dynamic .qlr XML Generator ---
+    def test_t1_f14_01_qlr_xml_and_graduated_symbology(self) -> None:
+        resp = self.client.get("/ogc/qgis/1.qlr")
+        self._assert_valid_qlr_response(resp, 1)
+
+    def test_t1_f14_02_qlr_reports_alias_parity(self) -> None:
+        r_ogc = self.client.get("/ogc/qgis/2.qlr")
+        r_rep = self.client.get("/reports/qgis/2.qlr")
+        self._assert_valid_qlr_response(r_ogc, 2)
+        self._assert_valid_qlr_response(r_rep, 2)
+
+    # --- R1 Analytics Bridges ---
+    def test_t1_f15_01_analytics_time_series_and_outliers(self) -> None:
+        resp = self.client.get("/analytics/time-series/1")
+        self.assertEqual(resp.status_code, 200, resp.text)
+        d = resp.json()
+        self.assertEqual(d["lake_id"], 1)
+        self.assertTrue(d.get("lake_name"))
+        self.assertTrue(d.get("source"))
+        series = d.get("series", [])
+        self.assertGreaterEqual(len(series), 3)
+        for row in series:
+            for key in ("year", "area_ha", "area_km2", "expansion_rate_km2_yr", "is_outlier", "z_score"):
+                self.assertIn(key, row)
+            self.assertIsInstance(row["is_outlier"], bool)
+        self.assertIn("latest_rate_km2_yr", d)
+        self.assertIn("mean_rate_km2_yr", d)
+        self.assertIsInstance(d.get("outlier_alerts"), list)
+
+        # Ensure /gee/historical offline 503 contract remains untouched
+        gee_ready = bool(self.client.get("/gee/status").json().get("gee", {}).get("ready"))
+        if not gee_ready:
+            self.assertEqual(
+                self.client.get("/gee/historical", params={"lat": 36.3, "lon": 74.8}).status_code,
+                503,
+            )
+
+    def test_t1_f15_02_analytics_exposure_infrastructure(self) -> None:
+        resp = self.client.get("/analytics/exposure/2")
+        self.assertEqual(resp.status_code, 200, resp.text)
+        d = resp.json()
+        self.assertEqual(d["lake_id"], 2)
+        summary = d.get("summary", {})
+        for key in ("roads_count", "bridges_count", "villages_count", "total_exposed"):
+            self.assertIn(key, summary)
+        for group in ("roads", "bridges", "villages"):
+            items = d.get(group, [])
+            self.assertIsInstance(items, list)
+            self.assertGreaterEqual(len(items), 1)
+            item = items[0]
+            for key in ("id", "category", "name", "distance_km", "eta_min", "stage_rise_m", "severity", "latitude", "longitude"):
+                self.assertIn(key, item)
+        self.assertEqual(d.get("geojson", {}).get("type"), "FeatureCollection")
+
+    def test_t1_f15_03_analytics_hydromet_thresholds(self) -> None:
+        resp = self.client.get("/analytics/hydromet/1")
+        self.assertEqual(resp.status_code, 200, resp.text)
+        d = resp.json()
+        self.assertEqual(d["lake_id"], 1)
+        self.assertTrue(d.get("station_name"))
+        self.assertTrue(d.get("source"))
+        thresholds = d.get("thresholds", {})
+        for metric in ("water_level_m", "air_temp_c", "precipitation_mm"):
+            self.assertIn(metric, thresholds)
+            th = thresholds[metric]
+            self.assertLess(float(th["watch"]), float(th["warning"]))
+            self.assertLess(float(th["warning"]), float(th["critical"]))
+        series = d.get("series", [])
+        self.assertGreaterEqual(len(series), 7)
+        for row in series:
+            for key in ("date", "water_level_m", "air_temp_c", "precipitation_mm", "river_discharge_m3s"):
+                self.assertIn(key, row)
+        self.assertIsInstance(d.get("current"), dict)
+
+    def test_t1_f15_04_analytics_sentinel_compare(self) -> None:
+        resp = self.client.get(
+            "/analytics/sentinel-compare/1",
+            params={"past_year": 2018, "latest_year": 2025},
+        )
+        self.assertEqual(resp.status_code, 200, resp.text)
+        d = resp.json()
+        self.assertEqual(d["lake_id"], 1)
+        self.assertTrue(d.get("lake_name"))
+        self.assertTrue(d.get("source"))
+        self.assertIsInstance(d.get("bbox"), list)
+        self.assertEqual(len(d["bbox"]), 4)
+        self.assertIsInstance(d.get("bounds"), list)
+        self.assertEqual(len(d["bounds"]), 2)
+
+        past = d.get("past")
+        latest = d.get("latest")
+        delta = d.get("delta")
+        self.assertIsInstance(past, dict, f"Missing nested 'past' descriptor: {d}")
+        self.assertIsInstance(latest, dict, f"Missing nested 'latest' descriptor: {d}")
+        self.assertIsInstance(delta, dict, f"Missing nested 'delta' metrics: {d}")
+        assert isinstance(past, dict) and isinstance(latest, dict) and isinstance(delta, dict)
+
+        self.assertEqual(past.get("year"), 2018)
+        self.assertEqual(latest.get("year"), 2025)
+        for desc in (past, latest):
+            self.assertGreater(float(desc["area_ha"]), 0)
+            self.assertIn("ndwi_mean", desc)
+            self.assertTrue(desc.get("image_url"))
+            self.assertTrue(desc.get("wms_url"))
+            self.assertTrue(desc.get("tile_url"))
+
+        for key in ("area_ha_change", "area_km2_change", "pct_change", "years_span"):
+            self.assertIn(key, delta)
+        self.assertEqual(delta["years_span"], 7)
+
+        # Verify actual /analytics/sentinel-compare/{id}/image PNG endpoints render valid 512x512 PNGs
+        for img_url in (past["image_url"], latest["image_url"]):
+            r_img = self.client.get(img_url)
+            self._assert_valid_png(r_img, (512, 512))
+
+
+# ==============================================================================
 # TIER 2 — BOUNDARY, NEGATIVE, AUTH & OFFLINE RESILIENCE TESTS
 # ==============================================================================
 @unittest.skipUnless(tier_enabled(2), "Tier 2 disabled via GLOF_E2E_TIER")
@@ -1086,6 +1662,177 @@ class TestApiTier2NegativeAndBoundary(BaseApiTestCase):
         self.assertEqual(r_bad_analytics.status_code, 404)
         self.assertIn("application/json", r_bad_analytics.headers.get("content-type", ""))
 
+    @unittest.skipIf(IS_BASELINE, "Baseline mode: OGC/QGIS/R1 bridges not active")
+    def test_t2_17_wfs_invalid_params_and_unknown_lake(self) -> None:
+        for params in (
+            {"SERVICE": "WFS", "REQUEST": "BogusOperation"},
+            {"SERVICE": "WCS", "REQUEST": "GetCapabilities"},
+            {"SERVICE": "WFS", "REQUEST": "GetFeature", "TYPENAME": "bad:unknown"},
+            {"SERVICE": "WFS", "REQUEST": "GetFeature", "BBOX": "bad,bbox"},
+            {"SERVICE": "WFS", "REQUEST": "GetFeature", "BBOX": "76.0,37.0,74.0,35.0"},
+        ):
+            r = self.client.get("/ogc/wfs", params=params)
+            self.assertIn(r.status_code, (400, 404, 422), f"Unexpected {r.status_code} for {params}")
+
+        r_miss = self.client.get(
+            "/ogc/wfs",
+            params={"SERVICE": "WFS", "REQUEST": "GetFeature", "LAKE_ID": 999999},
+        )
+        self.assertIn(r_miss.status_code, (200, 404))
+        if r_miss.status_code == 200:
+            self.assertEqual(r_miss.json().get("features"), [])
+
+    @unittest.skipIf(IS_BASELINE, "Baseline mode: OGC/QGIS/R1 bridges not active")
+    def test_t2_18_wms_and_xyz_invalid_layer_bbox_coords(self) -> None:
+        for params in (
+            {
+                "SERVICE": "WMS",
+                "REQUEST": "GetMap",
+                "LAYERS": "unknown_layer",
+                "BBOX": "74.5,36.1,75.2,36.6",
+                "WIDTH": 256,
+                "HEIGHT": 256,
+            },
+            {
+                "SERVICE": "WMS",
+                "REQUEST": "GetMap",
+                "LAYERS": "inundation_zones",
+                "BBOX": "1,2",
+                "WIDTH": 256,
+                "HEIGHT": 256,
+            },
+            {
+                "SERVICE": "WMS",
+                "REQUEST": "GetMap",
+                "LAYERS": "inundation_zones",
+                "BBOX": "74.5,36.1,75.2,36.6",
+                "WIDTH": 0,
+                "HEIGHT": 256,
+            },
+        ):
+            r = self.client.get("/ogc/wms", params=params)
+            self.assertIn(r.status_code, (400, 404, 422), f"Unexpected {r.status_code} for {params}")
+
+        self.assertIn(
+            self.client.get("/ogc/tiles/unknown_layer/9/362/200.png").status_code,
+            (400, 404, 422),
+        )
+        self.assertIn(
+            self.client.get("/ogc/tiles/inundation_zones/99/0/0.png").status_code,
+            (400, 404, 422),
+        )
+        self.assertIn(
+            self.client.get("/ogc/tiles/inundation_zones/2/999/999.png").status_code,
+            (400, 404, 422),
+        )
+
+    @unittest.skipIf(IS_BASELINE, "Baseline mode: OGC/QGIS/R1 bridges not active")
+    def test_t2_19_geometry_post_auth_401_422_and_404(self) -> None:
+        valid_poly = self._sample_polygon()
+        # Unauthenticated POST & PUT -> 401
+        self.assertEqual(self.client.post("/lakes/1/geometry", json=valid_poly).status_code, 401)
+        self.assertEqual(self.client.put("/lakes/1/geometry", json=valid_poly).status_code, 401)
+
+        bad_headers = {"Authorization": "Bearer invalid.jwt.token"}
+        self.assertEqual(
+            self.client.post("/lakes/1/geometry", json=valid_poly, headers=bad_headers).status_code,
+            401,
+        )
+
+        headers = self.get_auth_headers()
+        self.assertEqual(
+            self.client.post("/lakes/999999/geometry", json=valid_poly, headers=headers).status_code,
+            404,
+        )
+
+        invalid_geoms: list[dict[str, Any]] = [
+            # Unclosed ring
+            {"type": "Polygon", "coordinates": [[[74.8, 36.3], [74.9, 36.3], [74.9, 36.4], [74.8, 36.4]]]},
+            # < 4 vertices
+            {"type": "Polygon", "coordinates": [[[74.8, 36.3], [74.9, 36.3], [74.8, 36.3]]]},
+            # Out of WGS84 bounds
+            {"type": "Polygon", "coordinates": [[[200.0, 95.0], [201.0, 95.0], [201.0, 96.0], [200.0, 95.0]]]},
+            # Zero-area collinear polygon
+            {"type": "Polygon", "coordinates": [[[74.8, 36.3], [74.9, 36.3], [75.0, 36.3], [74.8, 36.3]]]},
+            # Non-polygon Point geometry
+            {"type": "Point", "coordinates": [74.865, 36.318]},
+        ]
+        for bad_geom in invalid_geoms:
+            r_bad = self.client.post("/lakes/1/geometry", json=bad_geom, headers=headers)
+            self.assertEqual(
+                r_bad.status_code,
+                422,
+                f"Expected 422 for {bad_geom}, got {r_bad.status_code}: {r_bad.text}",
+            )
+
+        # Ensure Attabad Lake (ID 1) remained completely unmodified
+        r_att = self.client.get("/lakes/1")
+        self.assertEqual(r_att.status_code, 200)
+        self.assertEqual(r_att.json()["area_ha"], 280.0)
+
+    @unittest.skipIf(IS_BASELINE, "Baseline mode: OGC/QGIS/R1 bridges not active")
+    def test_t2_20_qlr_and_r1_bridges_404_and_bounds(self) -> None:
+        self.assertEqual(self.client.get("/ogc/qgis/999999.qlr").status_code, 404)
+        self.assertEqual(self.client.get("/reports/qgis/999999.qlr").status_code, 404)
+        self.assertEqual(self.client.get("/ogc/qgis/not_an_int.qlr").status_code, 422)
+
+        for ep in (
+            "/analytics/time-series/999999",
+            "/analytics/exposure/999999",
+            "/analytics/hydromet/999999",
+            "/analytics/sentinel-compare/999999",
+        ):
+            r = self.client.get(ep)
+            self.assertEqual(r.status_code, 404, f"Expected 404 for {ep}, got {r.status_code}")
+
+        r_bad_years = self.client.get(
+            "/analytics/sentinel-compare/1",
+            params={"past_year": 2025, "latest_year": 2018},
+        )
+        self.assertIn(r_bad_years.status_code, (400, 422))
+
+    @unittest.skipIf(IS_BASELINE, "Baseline mode: OGC/QGIS/R1 bridges not active")
+    def test_t2_21_r1_bridges_offline_resilience(self) -> None:
+        dead_port = find_free_port()
+        dead_proxy = f"http://127.0.0.1:{dead_port}"
+        with EphemeralBackend(
+            extra_env={
+                "HTTP_PROXY": dead_proxy,
+                "HTTPS_PROXY": dead_proxy,
+                "NO_PROXY": "127.0.0.1,localhost",
+                "WARM_WEATHER_ON_START": "0",
+            },
+            startup_timeout=90.0,
+        ) as offline_srv:
+            with httpx.Client(base_url=offline_srv.base_url, timeout=15.0) as c:
+                for ep in (
+                    "/analytics/time-series/1",
+                    "/analytics/exposure/1",
+                    "/analytics/hydromet/1",
+                    "/analytics/sentinel-compare/1",
+                ):
+                    t0 = time.monotonic()
+                    resp = c.get(ep)
+                    elapsed = time.monotonic() - t0
+                    self.assertEqual(resp.status_code, 200, f"Offline failure on {ep}: {resp.text}")
+                    self.assertLessEqual(elapsed, 12.0, f"Slow offline fallback on {ep}: {elapsed:.2f}s")
+                    payload = resp.json()
+                    self.assertEqual(payload.get("lake_id"), 1)
+                    if "time-series" in ep:
+                        self.assertGreaterEqual(len(payload.get("series") or []), 3)
+                        self.assertIn("latest_rate_km2_yr", payload)
+                    elif "exposure" in ep:
+                        self.assertGreater(payload.get("summary", {}).get("total_exposed", 0), 0)
+                        self.assertGreaterEqual(len(payload.get("roads") or []), 1)
+                    elif "hydromet" in ep:
+                        self.assertIn("water_level_m", payload.get("thresholds") or {})
+                        self.assertGreaterEqual(len(payload.get("series") or []), 7)
+                        self.assertIsInstance(payload.get("current"), dict)
+                    elif "sentinel-compare" in ep:
+                        self.assertIsInstance(payload.get("past"), dict)
+                        self.assertIsInstance(payload.get("latest"), dict)
+                        self.assertIsInstance(payload.get("delta"), dict)
+
 
 # ==============================================================================
 # TIER 3 — CROSS-FEATURE API WORKFLOWS
@@ -1219,6 +1966,136 @@ class TestApiTier3CrossFeature(BaseApiTestCase):
         if not IS_BASELINE:
             self.assertEqual(self.client.get(f"/analytics/breach-simulation/{lid}").status_code, 404)
 
+    @unittest.skipIf(IS_BASELINE, "Baseline mode: OGC/QGIS/R1 bridges not active")
+    def test_t3_07_auth_geometry_post_persists_to_wfs_and_qlr(self) -> None:
+        headers = self.get_auth_headers()
+        r_create = self.create_probe_lake(
+            {
+                "name": "E2E_PROBE_T3_OgcSync",
+                "area_ha": 10.0,
+                "latitude": 35.20,
+                "longitude": 73.20,
+            }
+        )
+        self.assertEqual(r_create.status_code, 200, r_create.text)
+        lid = r_create.json()["id"]
+        try:
+            poly = self._sample_polygon(center_lat=35.22, center_lon=73.24, dlat=0.006, dlon=0.007)
+            r_post = self.client.post(f"/lakes/{lid}/geometry", json=poly, headers=headers)
+            self.assertEqual(r_post.status_code, 200, r_post.text)
+            updated = r_post.json()
+
+            # WFS GetFeature reflects updated polygon & risk attributes
+            r_wfs = self.client.get(
+                "/ogc/wfs",
+                params={"SERVICE": "WFS", "REQUEST": "GetFeature", "LAKE_ID": lid},
+            )
+            self.assertEqual(r_wfs.status_code, 200, r_wfs.text)
+            feats = r_wfs.json().get("features", [])
+            self.assertEqual(len(feats), 1)
+            self._assert_polygon_ring_matches(feats[0]["geometry"], poly["coordinates"][0])
+            wfs_props = feats[0]["properties"]
+            self.assertAlmostEqual(float(wfs_props["area_ha"]), float(updated["area_ha"]), places=2)
+            self.assertAlmostEqual(
+                float(wfs_props["glof_risk_index"]),
+                float(updated["glof_risk_index"]),
+                places=2,
+            )
+
+            # /lakes/geojson remains backward-compatible Point centroid aligned to polygon
+            r_geo = self.client.get("/lakes/geojson")
+            self.assertEqual(r_geo.status_code, 200)
+            pt_feat = next((f for f in r_geo.json()["features"] if f["properties"]["id"] == lid), None)
+            self.assertIsNotNone(pt_feat)
+            assert pt_feat is not None
+            self.assertEqual(pt_feat["geometry"]["type"], "Point")
+            self.assertAlmostEqual(pt_feat["geometry"]["coordinates"][0], 73.24, places=2)
+            self.assertAlmostEqual(pt_feat["geometry"]["coordinates"][1], 35.22, places=2)
+
+            # .qlr references WFS & graduated symbol with bound risk colors
+            r_qlr = self.client.get(f"/ogc/qgis/{lid}.qlr")
+            self._assert_valid_qlr_response(r_qlr, lid)
+        finally:
+            self.assertEqual(self.delete_probe_lake(lid).status_code, 200)
+
+    @unittest.skipIf(IS_BASELINE, "Baseline mode: OGC/QGIS/R1 bridges not active")
+    def test_t3_08_r1_bridges_coherence_with_breach_ew_and_wfs(self) -> None:
+        exp = self.client.get("/analytics/exposure/2").json()
+        br = self.client.get("/analytics/breach-simulation/2").json()
+        hm = self.client.get("/analytics/hydromet/2").json()
+        ts = self.client.get("/analytics/time-series/2").json()
+        self.pacer.acquire("ew_score", 20)
+        ew = self.client.get("/early-warning/score/2", params={"use_gee": "false"}).json()
+        wfs = self.client.get(
+            "/ogc/wfs",
+            params={"SERVICE": "WFS", "REQUEST": "GetFeature", "LAKE_ID": 2},
+        ).json()
+
+        self.assertEqual(exp["lake_id"], 2)
+        self.assertEqual(br["lake_id"], 2)
+        self.assertEqual(hm["lake_id"], 2)
+        self.assertEqual(ts["lake_id"], 2)
+        self.assertEqual(ew["lake_id"], 2)
+
+        feat = wfs["features"][0]
+        wfs_props = feat["properties"]
+        self.assertEqual(exp["lake_name"], wfs_props["name"])
+        self.assertEqual(br["lake_name"], wfs_props["name"])
+        self.assertEqual(hm["lake_name"], wfs_props["name"])
+        self.assertEqual(ts["lake_name"], wfs_props["name"])
+        self.assertEqual(ew.get("lake_name") or ew.get("name"), wfs_props["name"])
+
+        # Exposure counts & ETA coherence with breach simulation downstream corridor
+        exp_summary = exp["summary"]
+        self.assertEqual(
+            int(exp_summary["total_exposed"]),
+            len(exp["roads"]) + len(exp["bridges"]) + len(exp["villages"]),
+        )
+        self.assertGreater(int(exp_summary["total_exposed"]), 0)
+        exp_etas: list[float] = []
+        for group in ("roads", "bridges", "villages"):
+            for item in exp[group]:
+                self.assertGreater(float(item["distance_km"]), 0)
+                self.assertGreater(float(item["eta_min"]), 0)
+                exp_etas.append(float(item["eta_min"]))
+
+        self.assertGreater(float(br["peak_discharge"]["ensemble_m3s"]), 0)
+        br_etas = [float(n["eta_min"]) for n in br["downstream_nodes"]]
+        self.assertGreaterEqual(len(br_etas), 1)
+        self.assertTrue(min(exp_etas) > 0 and min(br_etas) > 0)
+        self.assertLessEqual(min(exp_etas), max(br_etas) * 3.0 + 30.0)
+
+        # Hydromet current point matches last series point & thresholds are strictly ordered
+        for metric in ("water_level_m", "air_temp_c", "precipitation_mm"):
+            th = hm["thresholds"][metric]
+            self.assertLess(float(th["watch"]), float(th["warning"]))
+            self.assertLess(float(th["warning"]), float(th["critical"]))
+        self.assertGreaterEqual(len(hm["series"]), 1)
+        last_pt = hm["series"][-1]
+        for key in ("water_level_m", "air_temp_c", "precipitation_mm"):
+            self.assertIn(key, hm["current"])
+            self.assertAlmostEqual(float(hm["current"][key]), float(last_pt[key]), places=2)
+
+        # Time-series latest area aligns with WFS lake area_ha (exact anchor in offline fallback, physical bounds when GEE is live)
+        ts_last = ts["series"][-1]
+        ts_area = float(ts_last["area_ha"])
+        wfs_area = float(wfs_props["area_ha"])
+        if ts.get("fallback_used"):
+            self.assertAlmostEqual(ts_area, wfs_area, places=1)
+        else:
+            self.assertTrue(0.1 * wfs_area <= ts_area <= 10.0 * wfs_area, f"Live GEE area {ts_area} out of physical range vs inventory {wfs_area}")
+        self.assertTrue(0 <= float(ew["early_warning"]["score"]) <= 100)
+        self.assertIn(ew["early_warning"]["level"], {"Normal", "Watch", "Warning", "Critical"})
+
+        risk_idx = float(wfs_props["glof_risk_index"])
+        risk_lvl = wfs_props["risk_level"]
+        if risk_lvl == "High":
+            self.assertGreaterEqual(risk_idx, 70.0)
+        elif risk_lvl == "Medium":
+            self.assertTrue(40.0 <= risk_idx <= 70.0)
+        else:
+            self.assertLess(risk_idx, 40.0)
+
 
 # ==============================================================================
 # TIER 4 — REALISTIC STAKEHOLDER API SCENARIOS
@@ -1319,6 +2196,159 @@ class TestApiTier4StakeholderScenarios(BaseApiTestCase):
 
         prov = self.client.get("/analytics/providers")
         self.assertEqual(prov.status_code, 200)
+
+    @unittest.skipIf(IS_BASELINE, "Baseline mode: OGC/QGIS/R1 bridges not active")
+    def test_t4_05_pyqgis_bidirectional_digitize_sync_workflow(self) -> None:
+        # 1. Authenticate PyQGIS session
+        headers = self.get_auth_headers()
+
+        # 2. Pull WFS lake inventory
+        r_wfs_all = self.client.get(
+            "/ogc/wfs",
+            params={"SERVICE": "WFS", "REQUEST": "GetFeature", "TYPENAME": "glof:glacial_lakes"},
+        )
+        self.assertEqual(r_wfs_all.status_code, 200)
+        self.assertGreaterEqual(len(r_wfs_all.json().get("features", [])), 46)
+
+        # 3. Create synthetic probe lake and submit digitized UAV polygon (>100 ha -> High risk)
+        r_create = self.create_probe_lake(
+            {
+                "name": "E2E_PROBE_PyQGIS_UAV",
+                "area_ha": 15.0,
+                "latitude": 36.25,
+                "longitude": 74.95,
+            }
+        )
+        self.assertEqual(r_create.status_code, 200, r_create.text)
+        lid = r_create.json()["id"]
+        try:
+            uav_poly = self._sample_polygon(center_lat=36.26, center_lon=74.96, dlat=0.007, dlon=0.008)
+            r_sync = self.client.post(f"/lakes/{lid}/geometry", json=uav_poly, headers=headers)
+            self.assertEqual(r_sync.status_code, 200, r_sync.text)
+            synced = r_sync.json()
+            self.assertGreater(synced["area_ha"], 100.0)
+            self.assertEqual(synced["risk_level"], "High")
+            self.assertGreaterEqual(float(synced["glof_risk_index"]), 70.0)
+
+            # 4. Re-query WFS GetFeature to confirm persistence
+            r_wfs_one = self.client.get(
+                "/ogc/wfs",
+                params={"SERVICE": "WFS", "REQUEST": "GetFeature", "LAKE_ID": lid},
+            )
+            self.assertEqual(r_wfs_one.status_code, 200)
+            feats = r_wfs_one.json()["features"]
+            self.assertEqual(len(feats), 1)
+            self.assertEqual(feats[0]["properties"]["risk_level"], "High")
+
+            # 5. Download .qlr and verify High-risk Red graduated symbology rule
+            r_qlr = self.client.get(f"/ogc/qgis/{lid}.qlr")
+            self._assert_valid_qlr_response(r_qlr, lid)
+
+            # 6. Verify downstream breach/exposure/time-series reflect updated lake
+            r_br = self.client.get(f"/analytics/breach-simulation/{lid}")
+            self.assertEqual(r_br.status_code, 200)
+            self.assertGreater(r_br.json()["peak_discharge"]["ensemble_m3s"], 0)
+            self.assertEqual(self.client.get(f"/analytics/exposure/{lid}").status_code, 200)
+            self.assertEqual(self.client.get(f"/analytics/time-series/{lid}").status_code, 200)
+        finally:
+            self.assertEqual(self.delete_probe_lake(lid).status_code, 200)
+
+        self.assertEqual(self.client.get(f"/lakes/{lid}").status_code, 404)
+        self.assertEqual(self.client.get(f"/ogc/qgis/{lid}.qlr").status_code, 404)
+
+    @unittest.skipIf(IS_BASELINE, "Baseline mode: OGC/QGIS/R1 bridges not active")
+    def test_t4_06_four_tab_portal_api_dossier_shisper(self) -> None:
+        # Tab 1: Real-Time Monitoring & Sentinel Time-Series
+        r_cmp = self.client.get(
+            "/analytics/sentinel-compare/2",
+            params={"past_year": 2018, "latest_year": 2025},
+        )
+        self.assertEqual(r_cmp.status_code, 200, r_cmp.text)
+        cmp_d = r_cmp.json()
+        self.assertIsInstance(cmp_d.get("past"), dict)
+        self.assertIsInstance(cmp_d.get("latest"), dict)
+        self.assertIsInstance(cmp_d.get("delta"), dict)
+        self._assert_valid_png(self.client.get(cmp_d["latest"]["image_url"]), (512, 512))
+
+        r_ts = self.client.get("/analytics/time-series/2")
+        self.assertEqual(r_ts.status_code, 200, r_ts.text)
+        ts_d = r_ts.json()
+        self.assertGreaterEqual(len(ts_d.get("series") or []), 3)
+        self.assertIn("latest_rate_km2_yr", ts_d)
+        self._assert_valid_png(
+            self.client.get("/ogc/tiles/satellite_basemap/9/362/200.png"),
+            (256, 256),
+        )
+
+        # Tab 2: Hydrological Breach & Inundation Modeler
+        r_br = self.client.get("/analytics/breach-simulation/2")
+        self.assertEqual(r_br.status_code, 200, r_br.text)
+        br_d = r_br.json()
+        self.assertGreater(br_d["peak_discharge"]["ensemble_m3s"], 0)
+        self.assertGreaterEqual(len(br_d.get("hydrograph") or []), 5)
+        self.assertGreaterEqual(len(br_d.get("downstream_nodes") or []), 1)
+
+        r_exp = self.client.get("/analytics/exposure/2")
+        self.assertEqual(r_exp.status_code, 200, r_exp.text)
+        exp_d = r_exp.json()
+        self.assertGreater(exp_d["summary"]["total_exposed"], 0)
+        self.assertGreaterEqual(len(exp_d.get("roads") or []), 1)
+        self.assertGreaterEqual(len(exp_d.get("bridges") or []), 1)
+        self.assertGreaterEqual(len(exp_d.get("villages") or []), 1)
+        self._assert_valid_png(
+            self.client.get(
+                "/ogc/wms",
+                params={
+                    "SERVICE": "WMS",
+                    "REQUEST": "GetMap",
+                    "LAYERS": "inundation_zones",
+                    "BBOX": "74.5,36.1,75.2,36.6",
+                    "WIDTH": 256,
+                    "HEIGHT": 256,
+                    "SRS": "EPSG:4326",
+                    "FORMAT": "image/png",
+                },
+            ),
+            (256, 256),
+        )
+        self._assert_valid_png(
+            self.client.get("/ogc/tiles/bathymetry/9/362/200.png"),
+            (256, 256),
+        )
+
+        # Tab 3: Early Warning & Hydro-Met Telemetry
+        r_hm = self.client.get("/analytics/hydromet/2")
+        self.assertEqual(r_hm.status_code, 200, r_hm.text)
+        hm_d = r_hm.json()
+        self.assertIn("water_level_m", hm_d.get("thresholds") or {})
+        self.assertGreaterEqual(len(hm_d.get("series") or []), 7)
+
+        r_trig = self.client.get("/analytics/triggers/2")
+        self.assertEqual(r_trig.status_code, 200, r_trig.text)
+        self.assertIn("thermal_melt", r_trig.json().get("pillars") or {})
+
+        self.pacer.acquire("ew_score", 20)
+        r_ew = self.client.get("/early-warning/score/2", params={"use_gee": "false"})
+        self.assertEqual(r_ew.status_code, 200, r_ew.text)
+        ew_d = r_ew.json()
+        self.assertTrue(0 <= float(ew_d["early_warning"]["score"]) <= 100)
+        self.assertIn(ew_d["early_warning"]["level"], {"Normal", "Watch", "Warning", "Critical"})
+
+        # Tab 4: GIS & Data Exchange Hub
+        r_qlr = self.client.get("/ogc/qgis/2.qlr")
+        self._assert_valid_qlr_response(r_qlr, 2)
+        r_wfs = self.client.get(
+            "/ogc/wfs",
+            params={"SERVICE": "WFS", "REQUEST": "GetFeature", "LAKE_ID": 2},
+        )
+        self.assertEqual(r_wfs.status_code, 200)
+        self.assertEqual(len(r_wfs.json().get("features", [])), 1)
+        r_geo = self.client.get("/reports/export/geojson")
+        self.assertEqual(r_geo.status_code, 200)
+        self.assertGreaterEqual(len(r_geo.json().get("features") or []), 46)
+        r_pdf = self.client.get("/reports/sitrep/2")
+        self.assertEqual(r_pdf.status_code, 200)
+        self.assertTrue(r_pdf.content.startswith(b"%PDF-"))
 
 
 if __name__ == "__main__":

@@ -1,27 +1,39 @@
+import os
 from datetime import datetime, timedelta, timezone
 from typing import Optional
+
 import bcrypt as _bcrypt
+from fastapi import Depends, HTTPException, status
+from fastapi.security import OAuth2PasswordBearer
 from jose import JWTError, jwt
 from passlib.context import CryptContext
-from fastapi.security import OAuth2PasswordBearer
+from sqlalchemy.orm import Session
 
-SECRET_KEY = "super-secret-key" # In production, use environment variable
+from app.db.session import get_db
+from app.models.user import User
+
+SECRET_KEY = os.getenv("SECRET_KEY") or os.getenv("JWT_SECRET_KEY") or "super-secret-key"
 ALGORITHM = "HS256"
-ACCESS_TOKEN_EXPIRE_MINUTES = 30
+ACCESS_TOKEN_EXPIRE_MINUTES = int(os.getenv("ACCESS_TOKEN_EXPIRE_MINUTES", "60"))
 
 pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
-oauth2_scheme = OAuth2PasswordBearer(tokenUrl="token")
+oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/auth/login")
+
 
 def verify_password(plain_password, hashed_password):
     try:
         return pwd_context.verify(plain_password, hashed_password)
     except Exception:
         if isinstance(hashed_password, str) and hashed_password.startswith("$2"):
-            return _bcrypt.checkpw(
-                plain_password.encode("utf-8")[:72],
-                hashed_password.encode("utf-8"),
-            )
+            try:
+                return _bcrypt.checkpw(
+                    plain_password.encode("utf-8")[:72],
+                    hashed_password.encode("utf-8"),
+                )
+            except (ValueError, TypeError):
+                return False
         return False
+
 
 def get_password_hash(password):
     try:
@@ -32,6 +44,7 @@ def get_password_hash(password):
             _bcrypt.gensalt(),
         ).decode("utf-8")
 
+
 def create_access_token(data: dict, expires_delta: Optional[timedelta] = None):
     to_encode = data.copy()
     if expires_delta:
@@ -41,3 +54,26 @@ def create_access_token(data: dict, expires_delta: Optional[timedelta] = None):
     to_encode.update({"exp": expire})
     encoded_jwt = jwt.encode(to_encode, SECRET_KEY, algorithm=ALGORITHM)
     return encoded_jwt
+
+
+def get_current_user(
+    token: str = Depends(oauth2_scheme),
+    db: Session = Depends(get_db),
+) -> User:
+    credentials_exception = HTTPException(
+        status_code=status.HTTP_401_UNAUTHORIZED,
+        detail="Could not validate credentials",
+        headers={"WWW-Authenticate": "Bearer"},
+    )
+    try:
+        payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
+        username: Optional[str] = payload.get("sub")
+        if not username:
+            raise credentials_exception
+    except JWTError:
+        raise credentials_exception
+
+    user = db.query(User).filter(User.username == username).first()
+    if user is None:
+        raise credentials_exception
+    return user

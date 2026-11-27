@@ -14,6 +14,7 @@ import math
 import os
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor, wait as futures_wait
 from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
 
@@ -36,6 +37,8 @@ _TRIGGER_TTL_SEC = float(os.getenv("TRIGGER_CACHE_TTL_SEC", "1800"))        # 30
 _TRIGGER_STALE_SEC = float(os.getenv("TRIGGER_STALE_SEC", str(6 * 3600)))   # 6h stale
 _HTTP_TIMEOUT_SEC = min(5.0, float(os.getenv("TRIGGER_TIMEOUT_SEC", "4.5")))
 _MAX_CACHE_ENTRIES = 250
+_REGIONAL_MAX_WORKERS = max(2, min(16, int(os.getenv("TRIGGER_REGIONAL_MAX_WORKERS", "12"))))
+_REGIONAL_DEADLINE_SEC = float(os.getenv("TRIGGER_REGIONAL_DEADLINE_SEC", "20.0"))
 
 _REGIONAL_CENTER = (35.85, 74.50)
 _USGS_REGIONAL_KEY = "regional:35.85:74.50:420"
@@ -743,27 +746,71 @@ def get_lake_triggers(lake: LakeModel, db: Optional[Session] = None) -> dict[str
     )
 
 
+def _cache_fallback_entry(
+    store: dict[str, tuple[float, dict]],
+    key: str,
+    label: str,
+) -> Optional[tuple[dict, str, bool]]:
+    now = time.time()
+    with _TRIGGER_LOCK:
+        hit = store.get(key)
+        if not hit:
+            return None
+        age = now - hit[0]
+        if age <= _TRIGGER_TTL_SEC:
+            return hit[1], f"{label} (cached)", False
+        if age <= _TRIGGER_STALE_SEC:
+            return hit[1], f"{label} (stale cache)", True
+    return None
+
+
 def get_regional_triggers(db: Session) -> dict[str, Any]:
     lakes = db.query(LakeModel).all()
     geo_lakes = [l for l in lakes if l.latitude is not None and l.longitude is not None]
+    coords = [(float(l.latitude), float(l.longitude)) for l in geo_lakes]
+    deadline = time.monotonic() + _REGIONAL_DEADLINE_SEC
 
-    # Pre-warm USGS regional feed & batch-fetch all lake elevations in ONE HTTP call
-    usgs_data, usgs_source, usgs_fb = _fetch_usgs_events(
-        _REGIONAL_CENTER[0],
-        _REGIONAL_CENTER[1],
-        force_regional=True,
-    )
-    elevs, elev_source = fetch_elevations_batch(
-        [(float(l.latitude), float(l.longitude)) for l in geo_lakes]
-    )
+    # Phase 1: Pre-warm USGS regional feed & batch-fetch all lake elevations concurrently
+    usgs_data: dict = {"type": "FeatureCollection", "features": []}
+    usgs_source, usgs_fb = "offline_fallback", True
+    elevs: list[Optional[float]] = [None] * len(geo_lakes)
+    elev_source = "offline_basin_gradient"
+
+    ex1 = ThreadPoolExecutor(max_workers=2)
+    try:
+        fut_usgs = ex1.submit(
+            _fetch_usgs_events,
+            _REGIONAL_CENTER[0],
+            _REGIONAL_CENTER[1],
+            force_regional=True,
+        )
+        fut_elev = ex1.submit(fetch_elevations_batch, coords)
+        phase1_timeout = max(0.25, min(_HTTP_TIMEOUT_SEC + 1.0, deadline - time.monotonic()))
+        done1, not_done1 = futures_wait([fut_usgs, fut_elev], timeout=phase1_timeout)
+        if fut_usgs in done1:
+            try:
+                usgs_data, usgs_source, usgs_fb = fut_usgs.result()
+            except Exception:
+                pass
+        else:
+            cached_usgs = _cache_fallback_entry(_USGS_CACHE, _USGS_REGIONAL_KEY, "USGS ComCat")
+            if cached_usgs is not None:
+                usgs_data, usgs_source, usgs_fb = cached_usgs
+        if fut_elev in done1:
+            try:
+                elevs, elev_source = fut_elev.result()
+            except Exception:
+                pass
+        for fut in not_done1:
+            fut.cancel()
+    finally:
+        ex1.shutdown(wait=False, cancel_futures=True)
+
     elev_stale_or_offline = ("stale" in elev_source.lower()) or ("offline" in elev_source.lower())
 
-    items: list[dict[str, Any]] = []
-    counts = {"Critical": 0, "Warning": 0, "Watch": 0, "Normal": 0}
-    any_fb = usgs_fb or elev_stale_or_offline
-    om_sources: set[str] = set()
-    glofas_sources: set[str] = set()
-
+    # Deduplicate lakes by 0.5 deg grid cell before Phase 2 HTTP fetches
+    lake_meta: list[tuple[LakeModel, float, float, dict[str, Any], float, bool, str]] = []
+    unique_cells: dict[str, tuple[float, float, float, str]] = {}
     for idx, lake in enumerate(geo_lakes):
         lat = float(lake.latitude)
         lon = float(lake.longitude)
@@ -771,10 +818,78 @@ def get_regional_triggers(db: Session) -> dict[str, Any]:
         elev_m = elevs[idx] if idx < len(elevs) else None
         lake_elev_m = float(elev_m) if elev_m is not None else 3850.0
         elev_fb = (elev_m is None) or elev_stale_or_offline
+        gkey = _grid_key(lat, lon)
+        lake_meta.append((lake, lat, lon, basin, lake_elev_m, elev_fb, gkey))
+        if gkey not in unique_cells:
+            unique_cells[gkey] = (lat, lon, lake_elev_m, basin["id"])
 
-        # Grid-coalesced 0.5° Forecast & GloFAS caches keep this to ~6-8 calls total
-        forecast_data, om_source, om_fb = _fetch_forecast_14d(lat, lon, lake_elev_m)
-        glofas_data, glofas_source, glofas_fb = _fetch_glofas_14d(lat, lon, basin["id"])
+    # Phase 2: Bounded concurrent fetch per unique grid cell with hard regional deadline
+    forecast_by_key: dict[str, tuple[dict, str, bool]] = {}
+    glofas_by_key: dict[str, tuple[dict, str, bool]] = {}
+
+    if unique_cells:
+        ex2 = ThreadPoolExecutor(
+            max_workers=min(_REGIONAL_MAX_WORKERS, max(2, len(unique_cells) * 2))
+        )
+        try:
+            fut_map = {}
+            for gkey, (clat, clon, celev, cbasin) in unique_cells.items():
+                fut_map[ex2.submit(_fetch_forecast_14d, clat, clon, celev)] = ("forecast", gkey)
+                fut_map[ex2.submit(_fetch_glofas_14d, clat, clon, cbasin)] = ("glofas", gkey)
+
+            remaining = max(0.25, deadline - time.monotonic())
+            done2, not_done2 = futures_wait(fut_map.keys(), timeout=remaining)
+            for fut in done2:
+                kind, gkey = fut_map[fut]
+                try:
+                    res_tuple = fut.result()
+                except Exception:
+                    continue
+                if kind == "forecast":
+                    forecast_by_key[gkey] = res_tuple
+                else:
+                    glofas_by_key[gkey] = res_tuple
+            for fut in not_done2:
+                fut.cancel()
+        finally:
+            ex2.shutdown(wait=False, cancel_futures=True)
+
+    items: list[dict[str, Any]] = []
+    counts = {"Critical": 0, "Warning": 0, "Watch": 0, "Normal": 0}
+    any_fb = usgs_fb or elev_stale_or_offline
+    om_sources: set[str] = set()
+    glofas_sources: set[str] = set()
+
+    for lake, lat, lon, basin, lake_elev_m, elev_fb, gkey in lake_meta:
+        f_hit = forecast_by_key.get(gkey)
+        if f_hit is not None and (not f_hit[2] or "stale" in f_hit[1].lower()):
+            forecast_data, om_source, om_fb = f_hit
+        elif f_hit is not None:
+            # Grid cell failed in Phase 2: compute per-lake elevation climatology without retrying HTTP
+            forecast_data = _offline_forecast_payload(lat, lon, lake_elev_m)
+            om_source, om_fb = f_hit[1], f_hit[2]
+        else:
+            cached_f = _cache_fallback_entry(_FORECAST_CACHE, gkey, "Open-Meteo Forecast")
+            if cached_f is not None:
+                forecast_data, om_source, om_fb = cached_f
+            else:
+                forecast_data = _offline_forecast_payload(lat, lon, lake_elev_m)
+                om_source, om_fb = "offline_fallback", True
+
+        g_hit = glofas_by_key.get(gkey)
+        if g_hit is not None and (not g_hit[2] or "stale" in g_hit[1].lower()):
+            glofas_data, glofas_source, glofas_fb = g_hit
+        elif g_hit is not None:
+            glofas_data = _offline_glofas_payload(basin["id"])
+            glofas_source, glofas_fb = g_hit[1], g_hit[2]
+        else:
+            cached_g = _cache_fallback_entry(_GLOFAS_CACHE, gkey, "Open-Meteo GloFAS")
+            if cached_g is not None:
+                glofas_data, glofas_source, glofas_fb = cached_g
+            else:
+                glofas_data = _offline_glofas_payload(basin["id"])
+                glofas_source, glofas_fb = "offline_fallback", True
+
         om_sources.add(om_source)
         glofas_sources.add(glofas_source)
         any_fb = any_fb or elev_fb or om_fb or glofas_fb

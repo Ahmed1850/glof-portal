@@ -87,39 +87,52 @@ def get_client() -> TestClient:
 
 def restore_seed_db() -> None:
     """Reset lakes and known_lakes tables back to the exact 46-lake baseline."""
+    from app.services.geometry_utils import make_geodesic_ellipse_geojson
+    from app.services.ogc_service import invalidate_tile_cache
+    from app.services.tab_bridges import invalidate_time_series_cache
+    from app.utils.risk import compute_glof_risk_index
+
     db = SessionLocal()
     try:
         db.query(LakeModel).delete()
         db.query(KnownLake).delete()
         db.commit()
         for item in lakes_router.KNOWN_LAKES_SEED:
-            risk = calculate_risk(item.get("area_ha") or 0)
+            area_ha = item.get("area_ha")
+            risk = calculate_risk(area_ha or 0)
+            risk_idx = compute_glof_risk_index(area_ha)
             wkt = f"POINT({item['longitude']} {item['latitude']})"
+            b_json, b_wkt = make_geodesic_ellipse_geojson(item["latitude"], item["longitude"], area_ha)
             db.add(LakeModel(
                 name=item["name"],
-                area_ha=item.get("area_ha"),
+                area_ha=area_ha,
                 risk_level=risk,
                 latitude=item["latitude"],
                 longitude=item["longitude"],
                 geom=wkt,
+                boundary_geojson=b_json,
+                boundary_geom=b_wkt,
+                glof_risk_index=risk_idx,
             ))
             db.add(KnownLake(
                 name=item["name"],
                 latitude=item["latitude"],
                 longitude=item["longitude"],
-                area_ha=item.get("area_ha"),
+                area_ha=area_ha,
                 district=item.get("district"),
                 source="manual",
                 geom=wkt,
             ))
         db.commit()
+        invalidate_tile_cache()
+        invalidate_time_series_cache()
     finally:
         db.close()
 
 
 def reset_analytics_caches() -> None:
-    """Clear in-memory caches across elevation, trigger, and weather services."""
-    from app.services import elevation_service, flood_impact, trigger_engine
+    """Clear in-memory caches across elevation, trigger, weather, and tab bridge services."""
+    from app.services import elevation_service, flood_impact, tab_bridges, trigger_engine
 
     with elevation_service._ELEV_LOCK:
         elevation_service._ELEV_CACHE.clear()
@@ -129,6 +142,7 @@ def reset_analytics_caches() -> None:
         trigger_engine._USGS_CACHE.clear()
     with flood_impact._TEMP_LOCK:
         flood_impact._TEMP_CACHE.clear()
+    tab_bridges.invalidate_time_series_cache()
 
 
 def build_mock_forecast_json(elev: float = 2366.0) -> dict:

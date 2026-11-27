@@ -7,7 +7,7 @@ from typing import Any, Optional
 
 from sqlalchemy.orm import Session
 
-from app.models.lake import Lake as LakeModel
+from app.models.lake import Lake as LakeModel, lake_point_wkt
 from app.services.early_warning import compute_early_warning
 from app.services.geo_helpers import (
     haversine_km,
@@ -141,7 +141,7 @@ def build_export_geojson(
                 "name": lake.name,
                 "area_ha": lake.area_ha,
                 "risk_level": risk,
-                "wkt": lake.geom or wkt_point(lat, lon),
+                "wkt": lake_point_wkt(lake.geom, lat, lon),
                 "district": district.get("name"),
                 "district_pcode": district.get("pcode"),
                 "province": district.get("province"),
@@ -233,7 +233,7 @@ def build_export_csv(
             "name": lake.name,
             "latitude": lake.latitude,
             "longitude": lake.longitude,
-            "wkt": lake.geom or wkt_point(lake.latitude, lake.longitude),
+            "wkt": lake_point_wkt(lake.geom, lake.latitude, lake.longitude),
             "area_ha": lake.area_ha,
             "risk_level": risk,
             "district": district.get("name"),
@@ -333,7 +333,7 @@ def build_sitrep_briefing(lake: LakeModel, db: Session) -> dict[str, Any]:
             "name": lake.name,
             "latitude": lake.latitude,
             "longitude": lake.longitude,
-            "wkt": lake.geom or wkt_point(lake.latitude, lake.longitude),
+            "wkt": lake_point_wkt(lake.geom, lake.latitude, lake.longitude),
             "area_ha": lake.area_ha,
             "district": district.get("name"),
             "district_pcode": district.get("pcode"),

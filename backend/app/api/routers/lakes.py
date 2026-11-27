@@ -1,14 +1,20 @@
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from datetime import datetime, timezone
+from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request
 from sqlalchemy.orm import Session
 from typing import Any, List, Optional
 from slowapi import Limiter
 from slowapi.util import get_remote_address
 from math import radians, degrees, cos, sin, asin, atan2, sqrt, pi
 
+from app.core.auth import get_current_user
 from app.db.session import get_db
-from app.models.lake import Lake as LakeModel, KnownLake
+from app.models.lake import Lake as LakeModel, KnownLake, _USE_POSTGIS, lake_point_wkt
+from app.models.user import User
 from app.schemas.lake import Lake, LakeCreate
-from app.utils.risk import calculate_risk
+from app.services.geometry_utils import make_geodesic_ellipse_geojson, validate_and_measure_geojson
+from app.services.ogc_service import invalidate_tile_cache
+from app.services.tab_bridges import invalidate_time_series_cache
+from app.utils.risk import calculate_risk, compute_glof_risk_index
 from app.services.glof_basins import assign_basin, estimate_outburst_volume_m3
 from app.api.routers.early_warning import GLACIER_REFS, nearest_glacier_km
 
@@ -69,6 +75,15 @@ def _wkt_point(lat: Optional[float], lon: Optional[float]) -> Optional[str]:
         return None
     # Standard WKT axis order: POINT(X Y) = POINT(longitude latitude)
     return f"POINT({lon} {lat})"
+
+
+def _db_geom_value(wkt: Optional[str]):
+    if wkt is None:
+        return None
+    if _USE_POSTGIS:
+        from geoalchemy2 import WKTElement
+        return WKTElement(wkt, srid=4326)
+    return wkt
 
 
 def _zone_radii_m(risk: str) -> tuple[int, int]:
@@ -226,7 +241,7 @@ def get_lakes_geojson(
         vol_m3 = estimate_outburst_volume_m3(lake.area_ha)
         glacier_km = round(nearest_glacier_km(lake.latitude, lake.longitude), 2)
         danger_m, warning_m = _zone_radii_m(risk)
-        wkt = lake.geom or _wkt_point(lake.latitude, lake.longitude)
+        wkt = lake_point_wkt(lake.geom, lake.latitude, lake.longitude)
 
         features.append({
             "type": "Feature",
@@ -310,7 +325,7 @@ def spatial_search_lakes(
             "risk_level": risk,
             "latitude": lake.latitude,
             "longitude": lake.longitude,
-            "wkt": lake.geom or _wkt_point(lake.latitude, lake.longitude),
+            "wkt": lake_point_wkt(lake.geom, lake.latitude, lake.longitude),
             "distance_km": dist_km,
             "bearing_deg": bearing,
             "basin_id": basin["id"],
@@ -480,7 +495,7 @@ def get_lake_flood_corridor(
                 "name": lake.name,
                 "area_ha": lake.area_ha,
                 "risk_level": risk,
-                "wkt": lake.geom or _wkt_point(lat, lon),
+                "wkt": lake_point_wkt(lake.geom, lat, lon),
                 "peak_discharge_m3s": peak_discharge_m3s,
             },
         },
@@ -495,7 +510,7 @@ def get_lake_flood_corridor(
             "risk_level": risk,
             "latitude": lat,
             "longitude": lon,
-            "wkt": lake.geom or _wkt_point(lat, lon),
+            "wkt": lake_point_wkt(lake.geom, lat, lon),
             "basin_id": basin["id"],
             "basin_name": basin["name"],
             "river": basin["river"],
@@ -530,7 +545,14 @@ def get_lake(request: Request, lake_id: int, db: Session = Depends(get_db)):
 @limiter.limit("10/minute")
 def create_lake(request: Request, lake: LakeCreate, db: Session = Depends(get_db)):
     risk = calculate_risk(lake.area_ha)
+    risk_index = compute_glof_risk_index(lake.area_ha)
     final_name = suggest_name(lake.latitude, lake.longitude, db, lake.name)
+    pt_wkt = _wkt_point(lake.latitude, lake.longitude)
+    b_json, b_wkt = (
+        make_geodesic_ellipse_geojson(lake.latitude, lake.longitude, lake.area_ha)
+        if (lake.latitude is not None and lake.longitude is not None)
+        else (None, None)
+    )
 
     new_lake = LakeModel(
         name=final_name,
@@ -538,11 +560,17 @@ def create_lake(request: Request, lake: LakeCreate, db: Session = Depends(get_db
         risk_level=risk,
         latitude=lake.latitude,
         longitude=lake.longitude,
-        geom=_wkt_point(lake.latitude, lake.longitude),
+        geom=_db_geom_value(pt_wkt),
+        boundary_geojson=b_json,
+        boundary_geom=_db_geom_value(b_wkt),
+        glof_risk_index=risk_index,
+        updated_at=datetime.now(timezone.utc).replace(tzinfo=None),
     )
     db.add(new_lake)
     db.commit()
     db.refresh(new_lake)
+    invalidate_tile_cache()
+    invalidate_time_series_cache()
     return new_lake
 
 
@@ -550,13 +578,21 @@ def create_lake(request: Request, lake: LakeCreate, db: Session = Depends(get_db
 @limiter.limit("5/minute")
 def create_lakes_bulk(request: Request, lakes: List[LakeCreate], db: Session = Depends(get_db)):
     created = []
+    now_utc = datetime.now(timezone.utc).replace(tzinfo=None)
     for lake_data in lakes:
         risk = calculate_risk(lake_data.area_ha)
+        risk_index = compute_glof_risk_index(lake_data.area_ha)
         final_name = suggest_name(
             lake_data.latitude,
             lake_data.longitude,
             db,
             lake_data.name,
+        )
+        pt_wkt = _wkt_point(lake_data.latitude, lake_data.longitude)
+        b_json, b_wkt = (
+            make_geodesic_ellipse_geojson(lake_data.latitude, lake_data.longitude, lake_data.area_ha)
+            if (lake_data.latitude is not None and lake_data.longitude is not None)
+            else (None, None)
         )
 
         new_lake = LakeModel(
@@ -565,7 +601,11 @@ def create_lakes_bulk(request: Request, lakes: List[LakeCreate], db: Session = D
             risk_level=risk,
             latitude=lake_data.latitude,
             longitude=lake_data.longitude,
-            geom=_wkt_point(lake_data.latitude, lake_data.longitude),
+            geom=_db_geom_value(pt_wkt),
+            boundary_geojson=b_json,
+            boundary_geom=_db_geom_value(b_wkt),
+            glof_risk_index=risk_index,
+            updated_at=now_utc,
         )
         db.add(new_lake)
         created.append(new_lake)
@@ -573,11 +613,55 @@ def create_lakes_bulk(request: Request, lakes: List[LakeCreate], db: Session = D
     db.commit()
     for lake in created:
         db.refresh(lake)
+    invalidate_tile_cache()
+    invalidate_time_series_cache()
 
     return {
         "message": f"Successfully saved {len(created)} lakes (auto-named)",
         "count": len(created),
     }
+
+
+@router.post("/{lake_id}/geometry", response_model=Lake)
+@router.put("/{lake_id}/geometry", response_model=Lake)
+@limiter.limit("30/minute")
+def update_lake_geometry(
+    request: Request,
+    lake_id: int,
+    payload: dict[str, Any] = Body(...),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """
+    Validate and persist a digitized GeoJSON Polygon/MultiPolygon (or Feature)
+    for an existing lake. Requires JWT Bearer authentication.
+    """
+    lake = db.query(LakeModel).filter(LakeModel.id == lake_id).first()
+    if lake is None:
+        raise HTTPException(status_code=404, detail="Lake not found")
+
+    parsed = validate_and_measure_geojson(payload)
+    new_area_ha = parsed["area_ha"]
+    new_lat = parsed["centroid_lat"]
+    new_lon = parsed["centroid_lon"]
+    pt_wkt = _wkt_point(new_lat, new_lon)
+
+    lake.boundary_geojson = parsed["geojson_str"]
+    lake.boundary_geom = _db_geom_value(parsed["wkt_multipolygon"])
+    lake.area_ha = new_area_ha
+    lake.latitude = new_lat
+    lake.longitude = new_lon
+    lake.geom = _db_geom_value(pt_wkt)
+    lake.risk_level = calculate_risk(new_area_ha)
+    lake.glof_risk_index = compute_glof_risk_index(new_area_ha)
+    lake.updated_at = datetime.now(timezone.utc).replace(tzinfo=None)
+    lake.updated_by = current_user.username
+
+    db.commit()
+    db.refresh(lake)
+    invalidate_tile_cache()
+    invalidate_time_series_cache(lake_id)
+    return lake
 
 
 @router.post("/match-names")
@@ -620,6 +704,8 @@ def match_lake_names(request: Request, db: Session = Depends(get_db)):
                 fallback += 1
 
     db.commit()
+    invalidate_tile_cache()
+    invalidate_time_series_cache()
     return {
         "message": f"Matched {matched} lakes with known names, renamed {fallback} generic lakes",
         "matched": matched,
@@ -637,6 +723,8 @@ def rename_lake(request: Request, lake_id: int, new_name: str, db: Session = Dep
     lake.name = new_name.strip()
     db.commit()
     db.refresh(lake)
+    invalidate_tile_cache()
+    invalidate_time_series_cache(lake_id)
     return {"message": f"Lake renamed to '{lake.name}'"}
 
 
@@ -649,6 +737,8 @@ def delete_lake(request: Request, lake_id: int, db: Session = Depends(get_db)):
 
     db.delete(lake)
     db.commit()
+    invalidate_tile_cache()
+    invalidate_time_series_cache(lake_id)
     return {"message": f"Lake '{lake.name}' deleted successfully"}
 
 
@@ -659,10 +749,14 @@ def recalculate_all_risks(request: Request, db: Session = Depends(get_db)):
     updated = 0
     for lake in lakes:
         new_risk = calculate_risk(lake.area_ha)
-        if lake.risk_level != new_risk:
+        new_idx = compute_glof_risk_index(lake.area_ha)
+        if lake.risk_level != new_risk or lake.glof_risk_index != new_idx:
             lake.risk_level = new_risk
+            lake.glof_risk_index = new_idx
             updated += 1
         if not lake.geom and lake.latitude is not None and lake.longitude is not None:
-            lake.geom = _wkt_point(lake.latitude, lake.longitude)
+            lake.geom = _db_geom_value(_wkt_point(lake.latitude, lake.longitude))
     db.commit()
+    invalidate_tile_cache()
+    invalidate_time_series_cache()
     return {"message": f"Risk recalculated for {updated} lakes"}

@@ -328,13 +328,16 @@ export function BreachSimulatorPanel({
                 border: '1px solid rgba(103, 232, 249, 0.2)',
                 color: '#cbd5e1',
                 borderRadius: 8,
-                padding: '4px 10px',
-                fontSize: 16,
-                lineHeight: 1.2,
+                padding: '6px 10px',
+                display: 'inline-flex',
+                alignItems: 'center',
+                justifyContent: 'center',
                 cursor: 'pointer',
               }}
             >
-              ×
+              <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                <path d="M4 4L12 12M12 4L4 12" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
+              </svg>
             </button>
           )}
         </div>

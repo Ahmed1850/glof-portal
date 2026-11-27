@@ -284,7 +284,7 @@ export function ToastProvider({ children }) {
           aria-relevant="additions removals"
           style={{
             position: 'fixed',
-            top: 18,
+            bottom: 18,
             right: 18,
             zIndex: 1290,
             display: 'flex',

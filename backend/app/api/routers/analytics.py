@@ -15,6 +15,7 @@ from __future__ import annotations
 from typing import Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi.responses import Response
 from slowapi import Limiter
 from slowapi.util import get_remote_address
 from sqlalchemy.orm import Session
@@ -28,6 +29,13 @@ from app.services.spatial_analytics import (
     compare_lakes,
     get_basin_cascade_analytics,
     get_district_analytics,
+)
+from app.services.tab_bridges import (
+    get_lake_exposure,
+    get_lake_hydromet,
+    get_lake_time_series,
+    get_sentinel_compare,
+    render_sentinel_compare_image,
 )
 from app.services.trigger_engine import get_lake_triggers, get_regional_triggers
 
@@ -119,3 +127,75 @@ def analytics_sensitivity(
         temp_delta_c=temp_delta_c,
         n_samples=n_samples,
     )
+
+
+@router.get("/time-series/{lake_id}")
+@limiter.limit("60/minute")
+def analytics_time_series(request: Request, lake_id: int, db: Session = Depends(get_db)):
+    lake = db.query(LakeModel).filter(LakeModel.id == lake_id).first()
+    if lake is None:
+        raise HTTPException(status_code=404, detail="Lake not found")
+    return get_lake_time_series(lake)
+
+
+@router.get("/sentinel-compare/{lake_id}")
+@limiter.limit("60/minute")
+def analytics_sentinel_compare(
+    request: Request,
+    lake_id: int,
+    past_year: int = Query(2018, ge=2015, le=2025),
+    latest_year: int = Query(2025, ge=2015, le=2026),
+    sensor: Literal["s2_ndwi", "s2_rgb", "s1_sar"] = Query("s2_ndwi"),
+    db: Session = Depends(get_db),
+):
+    lake = db.query(LakeModel).filter(LakeModel.id == lake_id).first()
+    if lake is None:
+        raise HTTPException(status_code=404, detail="Lake not found")
+    return get_sentinel_compare(
+        lake,
+        past_year=past_year,
+        latest_year=latest_year,
+        sensor=sensor,
+    )
+
+
+@router.get("/sentinel-compare/{lake_id}/image")
+def analytics_sentinel_compare_image(
+    lake_id: int,
+    year: int = Query(2025, ge=2015, le=2026),
+    sensor: Literal["s2_ndwi", "s2_rgb", "s1_sar"] = Query("s2_ndwi"),
+    db: Session = Depends(get_db),
+):
+    lake = db.query(LakeModel).filter(LakeModel.id == lake_id).first()
+    if lake is None:
+        raise HTTPException(status_code=404, detail="Lake not found")
+    png_bytes = render_sentinel_compare_image(lake, year=year, sensor=sensor)
+    return Response(
+        content=png_bytes,
+        media_type="image/png",
+        headers={"Cache-Control": "public, max-age=300"},
+    )
+
+
+@router.get("/exposure/{lake_id}")
+@limiter.limit("60/minute")
+def analytics_exposure(
+    request: Request,
+    lake_id: int,
+    breach_fraction: float = Query(0.75, ge=0.1, le=1.0),
+    dam_type: Literal["moraine", "ice", "landslide"] = Query("moraine"),
+    db: Session = Depends(get_db),
+):
+    lake = db.query(LakeModel).filter(LakeModel.id == lake_id).first()
+    if lake is None:
+        raise HTTPException(status_code=404, detail="Lake not found")
+    return get_lake_exposure(lake, breach_fraction=breach_fraction, dam_type=dam_type)
+
+
+@router.get("/hydromet/{lake_id}")
+@limiter.limit("60/minute")
+def analytics_hydromet(request: Request, lake_id: int, db: Session = Depends(get_db)):
+    lake = db.query(LakeModel).filter(LakeModel.id == lake_id).first()
+    if lake is None:
+        raise HTTPException(status_code=404, detail="Lake not found")
+    return get_lake_hydromet(lake, db)

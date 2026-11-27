@@ -1,16 +1,17 @@
 from __future__ import annotations
 
 import json
-from typing import Optional
+from typing import Literal, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import Response
 from sqlalchemy.orm import Session
 
 from app.db.session import get_db
-from app.models.lake import Lake as LakeModel
+from app.models.lake import Lake as LakeModel, lake_point_wkt
 from app.services.geo_helpers import nearest_glacier_km
 from app.services.glof_basins import assign_basin, estimate_outburst_volume_m3
+from app.services.ogc_service import build_qgis_qlr_xml
 from app.services.report_service import (
     build_export_csv,
     build_export_geojson,
@@ -21,6 +22,32 @@ from app.services.spatial_analytics import classify_lake_district
 from app.utils.risk import calculate_risk
 
 router = APIRouter(prefix="/reports", tags=["Reports"])
+
+
+def _resolve_base_url(request: Request) -> str:
+    proto = request.headers.get("x-forwarded-proto") or request.url.scheme
+    host = request.headers.get("x-forwarded-host") or request.headers.get("host")
+    if host:
+        return f"{proto}://{host}".rstrip("/")
+    return str(request.base_url).rstrip("/")
+
+
+@router.get("/qgis/{lake_id}.qlr")
+def get_reports_qgis_qlr(
+    request: Request,
+    lake_id: int,
+    scope: Literal["lake", "all"] = Query("lake"),
+    db: Session = Depends(get_db),
+):
+    lake = db.query(LakeModel).filter(LakeModel.id == lake_id).first()
+    if not lake:
+        raise HTTPException(status_code=404, detail="Lake not found")
+    qlr_xml = build_qgis_qlr_xml(lake, _resolve_base_url(request), scope=scope)
+    return Response(
+        content=qlr_xml,
+        media_type="application/xml",
+        headers={"Content-Disposition": f'attachment; filename="glof_lake_{lake.id}.qlr"'},
+    )
 
 
 @router.get("/export/geojson")
@@ -80,7 +107,7 @@ def get_sitrep(lake_id: int, db: Session = Depends(get_db)):
         "name": lake.name,
         "lat": lake.latitude,
         "lon": lake.longitude,
-        "geom": lake.geom or (f"POINT({lake.longitude} {lake.latitude})" if has_coords else None),
+        "geom": lake_point_wkt(lake.geom, lake.latitude, lake.longitude),
         "district": district.get("name", "N/A"),
         "area_ha": lake.area_ha,
         "risk": risk,

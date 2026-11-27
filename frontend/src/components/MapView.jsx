@@ -20,6 +20,7 @@ import {
   fetchFloodCorridor,
   fetchSpatialSearch,
   getLakesGeoJsonUrl,
+  getOgcTileUrl,
   getSitrepPdfUrl,
   isAbortError,
 } from '../api';
@@ -38,8 +39,8 @@ const getRisk = (area, explicitRisk) => {
   if (explicitRisk && ['High', 'Medium', 'Low'].includes(explicitRisk)) {
     return explicitRisk;
   }
-  if (area >= 20) return 'High';
-  if (area >= 10) return 'Medium';
+  if (area >= 40) return 'High';
+  if (area >= 15) return 'Medium';
   return 'Low';
 };
 
@@ -58,7 +59,7 @@ const escapeHtml = (val) =>
     .replace(/"/g, '&quot;');
 
 // ==================== 3D MARKER ====================
-const get3DMarkerIcon = (riskLevel) => {
+const create3DMarkerIcon = (riskLevel) => {
   let color = '#2dd48e';
   let glowColor = 'rgba(45, 212, 142, 0.6)';
   let core = '#6ee7b0';
@@ -97,6 +98,25 @@ const get3DMarkerIcon = (riskLevel) => {
     popupAnchor: [0, -20],
   });
 };
+
+const MARKER_ICONS_BY_RISK = {
+  High: create3DMarkerIcon('High'),
+  Medium: create3DMarkerIcon('Medium'),
+  Low: create3DMarkerIcon('Low'),
+};
+
+const get3DMarkerIcon = (riskLevel) => MARKER_ICONS_BY_RISK[riskLevel] || MARKER_ICONS_BY_RISK.Low;
+
+const CloseXIcon = ({ size = 14 }) => (
+  <svg width={size} height={size} viewBox="0 0 16 16" fill="none" aria-hidden="true">
+    <path
+      d="M4 4L12 12M12 4L4 12"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+    />
+  </svg>
+);
 
 // ==================== BASEMAPS (Google Maps + GIS Tiles) ====================
 const MAP_LAYERS = {
@@ -250,15 +270,77 @@ const ScaleControl = () => {
   return null;
 };
 
+const MapRefSync = ({ mapRef, onZoomChange }) => {
+  const map = useMap();
+  useEffect(() => {
+    mapRef.current = map;
+    const syncZoom = () => {
+      if (typeof map.getZoom === 'function') {
+        onZoomChange?.(map.getZoom());
+      }
+    };
+    syncZoom();
+    map.on('zoomend moveend load', syncZoom);
+    return () => {
+      map.off('zoomend moveend load', syncZoom);
+      if (mapRef.current === map) {
+        mapRef.current = null;
+      }
+    };
+  }, [map, mapRef, onZoomChange]);
+  return null;
+};
+
 const MapFlyToController = ({ flyTarget }) => {
   const map = useMap();
   const lastSeqRef = useRef(0);
   useEffect(() => {
     if (!flyTarget || !flyTarget.seq || flyTarget.seq === lastSeqRef.current) return;
     lastSeqRef.current = flyTarget.seq;
-    map.flyTo([flyTarget.lat, flyTarget.lon], flyTarget.zoom ?? 11, { duration: 1.0 });
+    const prefersReducedMotion =
+      typeof window !== 'undefined' &&
+      window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches;
+    if (prefersReducedMotion) {
+      map.setView([flyTarget.lat, flyTarget.lon], 13, { animate: false });
+    } else {
+      map.flyTo([flyTarget.lat, flyTarget.lon], flyTarget.zoom ?? 11, { duration: 1.0 });
+    }
   }, [flyTarget, map]);
   return null;
+};
+
+const MapResizeController = ({ resizeTrigger }) => {
+  const map = useMap();
+  useEffect(() => {
+    const container = map.getContainer();
+    const refresh = () => {
+      if (!container || container.offsetWidth === 0 || container.offsetHeight === 0) return;
+      map.invalidateSize({ animate: false });
+    };
+    refresh();
+    const raf = window.requestAnimationFrame(refresh);
+    const t1 = window.setTimeout(refresh, 140);
+    const t2 = window.setTimeout(refresh, 320);
+    let observer = null;
+    if (typeof ResizeObserver !== 'undefined' && container) {
+      observer = new ResizeObserver(refresh);
+      observer.observe(container);
+    }
+    return () => {
+      window.cancelAnimationFrame(raf);
+      window.clearTimeout(t1);
+      window.clearTimeout(t2);
+      observer?.disconnect();
+    };
+  }, [map, resizeTrigger]);
+  return null;
+};
+
+const EXPOSURE_SEVERITY_COLORS = {
+  Critical: '#f0433a',
+  Warning: '#f5a524',
+  Watch: '#38bdf8',
+  Low: '#2dd48e',
 };
 
 // ==================== MAIN COMPONENT ====================
@@ -267,12 +349,33 @@ const MapView = ({
   setSelectedRisk,
   lakes = [],
   setSelectedLake,
+  onLakeFocus,
   loading,
   showZones = false,
   defaultShowDanger,
   defaultShowWarning,
   mapHeight = '600px',
+  resizeTrigger,
+  defaultOgcLayers = {},
+  exposureData = null,
+  showOgcQuickBar = false,
+  externalCorridorLakeId = null,
+  externalCorridorTarget = null,
+  onExternalCorridorConsumed,
+  externalCorridorData = null,
+  externalSimTimeMin,
+  externalBreachData = null,
+  externalShowBreachSim = false,
 }) => {
+  const onLakeFocusRef = useRef(onLakeFocus);
+  useEffect(() => {
+    onLakeFocusRef.current = onLakeFocus;
+  }, [onLakeFocus]);
+
+  const setSelectedLakeRef = useRef(setSelectedLake);
+  useEffect(() => {
+    setSelectedLakeRef.current = setSelectedLake;
+  }, [setSelectedLake]);
   const [activeLayer, setActiveLayer] = useState('hybrid');
   const [showLayersPanel, setShowLayersPanel] = useState(true);
 
@@ -284,6 +387,9 @@ const MapView = ({
     danger: defaultShowDanger ?? showZones,
     warning: defaultShowWarning ?? showZones,
     corridor: true,
+    ogc_inundation: Boolean(defaultOgcLayers?.inundation_zones),
+    ogc_bathymetry: Boolean(defaultOgcLayers?.bathymetry),
+    ogc_satellite: Boolean(defaultOgcLayers?.satellite_basemap),
   });
 
   const [provincialData, setProvincialData] = useState(null);
@@ -299,6 +405,11 @@ const MapView = ({
   const [jumpIndex, setJumpIndex] = useState(0);
   const [flyTarget, setFlyTarget] = useState(null);
   const jumpBoxRef = useRef(null);
+  const leafletMapRef = useRef(null);
+  const [mapZoom, setMapZoom] = useState(7);
+  const prefersReducedMotion =
+    typeof window !== 'undefined' &&
+    Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches);
 
   // Advanced GIS States: Cursor Telemetry, Flood Corridor Trace, Spatial Proximity Search, Breach Sim
   const [cursorCoords, setCursorCoords] = useState({ lat: 36.2, lon: 74.5 });
@@ -377,20 +488,42 @@ const MapView = ({
 
   const handleJumpSelect = useCallback((lake) => {
     if (!lake || lake.latitude == null || lake.longitude == null) return;
+    const lat = Number(lake.latitude);
+    const lon = Number(lake.longitude);
     setJumpQuery(lake.name || '');
     setJumpOpen(false);
-    setFlyTarget({
-      lat: Number(lake.latitude),
-      lon: Number(lake.longitude),
-      zoom: 11,
-      seq: Date.now(),
-    });
+    const prefersReducedMotion =
+      typeof window !== 'undefined' &&
+      window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches;
+    if (prefersReducedMotion && leafletMapRef.current) {
+      leafletMapRef.current.setView([lat, lon], 13, { animate: false });
+    } else {
+      setFlyTarget({
+        lat,
+        lon,
+        zoom: 11,
+        seq: Date.now(),
+      });
+    }
+    onLakeFocusRef.current?.(lake);
   }, []);
 
-  const traceFloodCorridor = async (lakeId) => {
+  const traceFloodCorridor = useCallback(async (lakeId) => {
     if (!lakeId) return;
     setCorridorLoadingId(lakeId);
     setActionError(null);
+    const matchedLake = (lakes || []).find((l) => String(l.id) === String(lakeId));
+    if (matchedLake) {
+      onLakeFocusRef.current?.(matchedLake);
+      if (matchedLake.latitude != null && matchedLake.longitude != null) {
+        setFlyTarget({
+          lat: Number(matchedLake.latitude),
+          lon: Number(matchedLake.longitude),
+          zoom: 10,
+          seq: Date.now(),
+        });
+      }
+    }
     try {
       const data = await fetchFloodCorridor(lakeId);
       setCorridorData(data);
@@ -406,7 +539,28 @@ const MapView = ({
     } finally {
       setCorridorLoadingId(null);
     }
-  };
+  }, [lakes]);
+
+  // Clear internal corridorData whenever parent updates externalCorridorData (e.g. Tab 2 lake selector)
+  useEffect(() => {
+    if (externalCorridorData) {
+      setCorridorData(null);
+    }
+  }, [externalCorridorData]);
+
+  const lastExternalCorridorRef = useRef(null);
+  useEffect(() => {
+    const reqId = externalCorridorTarget?.id ?? externalCorridorLakeId;
+    const reqKey = externalCorridorTarget ? `${externalCorridorTarget.id}:${externalCorridorTarget.seq}` : reqId;
+    if (!reqId) {
+      lastExternalCorridorRef.current = null;
+      return;
+    }
+    if (lastExternalCorridorRef.current === reqKey) return;
+    lastExternalCorridorRef.current = reqKey;
+    traceFloodCorridor(reqId);
+    onExternalCorridorConsumed?.();
+  }, [externalCorridorTarget, externalCorridorLakeId, traceFloodCorridor, onExternalCorridorConsumed]);
 
   const runSpatialSearch = async ({ lat, lon }) => {
     setActionError(null);
@@ -425,6 +579,19 @@ const MapView = ({
     }
   };
 
+  const triggerBlobDownload = (blob, filename) => {
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    window.setTimeout(() => {
+      a.remove();
+      URL.revokeObjectURL(url);
+    }, 2500);
+  };
+
   const exportGeoJSON = async () => {
     setActionError(null);
     try {
@@ -432,14 +599,7 @@ const MapView = ({
       if (!res.ok) throw new Error(`GeoJSON export failed (${res.status})`);
       const geojson = await res.json();
       const blob = new Blob([JSON.stringify(geojson, null, 2)], { type: 'application/geo+json' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `glof_lakes_${(selectedRisk || 'all').toLowerCase()}.geojson`;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      URL.revokeObjectURL(url);
+      triggerBlobDownload(blob, `glof_lakes_${(selectedRisk || 'all').toLowerCase()}.geojson`);
     } catch (err) {
       setActionError(err?.message || 'GeoJSON export failed');
     }
@@ -473,14 +633,7 @@ const MapView = ({
       })),
     };
     const blob = new Blob([JSON.stringify(fc, null, 2)], { type: 'application/geo+json' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `glof_spatial_query_${spatialResult.radiusKm}km.geojson`;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    URL.revokeObjectURL(url);
+    triggerBlobDownload(blob, `glof_spatial_query_${spatialResult.radiusKm}km.geojson`);
   };
 
   const exportSpatialResultsCSV = () => {
@@ -506,14 +659,7 @@ const MapView = ({
     );
     const csv = [headers.join(','), ...rows].join('\n');
     const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `glof_spatial_query_${spatialResult.radiusKm}km.csv`;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    URL.revokeObjectURL(url);
+    triggerBlobDownload(blob, `glof_spatial_query_${spatialResult.radiusKm}km.csv`);
   };
 
   // District Choropleth Lookup & Styling
@@ -657,17 +803,35 @@ const MapView = ({
   }, [spatialResult]);
 
   // Extract parsed LineStrings & storage nodes from active flood corridor GeoJSON
-  const corridorFeatures = corridorData?.features || [];
+  const activeCorridorData =
+    externalShowBreachSim && externalCorridorData
+      ? externalCorridorData
+      : corridorData || externalCorridorData;
+  const activeSimTimeMin = externalSimTimeMin !== undefined && externalSimTimeMin !== null ? Number(externalSimTimeMin) : simTimeMin;
+  const activeBreachData = externalBreachData || breachData;
+  const activeShowBreachSim = Boolean(showBreachSim || externalShowBreachSim);
+
+  const corridorFeatures = activeCorridorData?.features || [];
   const downstreamLine = corridorFeatures.find((f) => f.properties?.layer === 'downstream_corridor');
   const glacierLine = corridorFeatures.find((f) => f.properties?.layer === 'glacier_feeder');
   const storageNodes = corridorFeatures.filter((f) => f.properties?.layer === 'storage_node');
 
   const wavefrontState = useMemo(() => {
-    if (!showBreachSim || !corridorData || !downstreamLine) {
+    if (!activeShowBreachSim || !activeCorridorData || !downstreamLine) {
       return { position: null, trail: [], distanceKm: 0, phase: 'idle' };
     }
-    return computeWavefrontState(downstreamLine, storageNodes, breachData, simTimeMin);
-  }, [showBreachSim, corridorData, downstreamLine, storageNodes, breachData, simTimeMin]);
+    return computeWavefrontState(downstreamLine, storageNodes, activeBreachData, activeSimTimeMin);
+  }, [activeShowBreachSim, activeCorridorData, downstreamLine, storageNodes, activeBreachData, activeSimTimeMin]);
+
+  const markerClickHandlers = useMemo(() => {
+    const map = new Map();
+    for (const lake of filteredLakes) {
+      map.set(lake.id, {
+        click: () => onLakeFocusRef.current?.(lake),
+      });
+    }
+    return map;
+  }, [filteredLakes]);
 
   if (loading) {
     return (
@@ -747,7 +911,7 @@ const MapView = ({
             <input
               type="search"
               value={jumpQuery}
-              placeholder="Quick-jump lake..."
+              placeholder="Quick-jump to glacial lake..."
               aria-label="Quick-jump to lake"
               role="combobox"
               aria-expanded={jumpOpen}
@@ -990,16 +1154,83 @@ const MapView = ({
             type="button"
             onClick={() => setActionError(null)}
             aria-label="Dismiss map alert"
-            style={{ background: 'none', border: 'none', color: '#fca5a5', cursor: 'pointer', fontSize: 16 }}
+            style={{ background: 'none', border: 'none', color: '#fca5a5', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', padding: 2 }}
           >
-            ×
+            <CloseXIcon size={14} />
           </button>
         </div>
       )}
 
+      {showOgcQuickBar && (
+        <div
+          aria-label="OGC Web Service Overlays"
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            gap: 10,
+            flexWrap: 'wrap',
+            marginBottom: 14,
+            padding: '10px 14px',
+            borderRadius: 12,
+            background: 'rgba(12, 24, 38, 0.78)',
+            border: '1px solid rgba(94, 234, 212, 0.22)',
+          }}
+        >
+          <span className="mono-label" style={{ fontSize: 10.5, color: '#5eead4', fontWeight: 700 }}>
+            OGC WMS / XYZ Overlays:
+          </span>
+          {[
+            { key: 'ogc_inundation', label: 'Inundation Zones', color: '#f0433a' },
+            { key: 'ogc_bathymetry', label: 'Bathymetry', color: '#38bdf8' },
+            { key: 'ogc_satellite', label: 'OGC Satellite', color: '#5eead4' },
+          ].map((item) => {
+            const active = Boolean(layers[item.key]);
+            return (
+              <button
+                key={item.key}
+                type="button"
+                role="switch"
+                aria-checked={active}
+                aria-pressed={active}
+                data-active={String(active)}
+                onClick={() => toggleLayer(item.key)}
+                className={active ? 'btn-3d ogc-layer-active' : 'btn-3d'}
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 7,
+                  padding: '6px 12px',
+                  borderRadius: 8,
+                  border: active ? `1px solid ${item.color}` : '1px solid rgba(103, 232, 249, 0.2)',
+                  background: active ? `${item.color}22` : 'transparent',
+                  color: active ? '#eaf4f8' : '#8ea3ba',
+                  fontSize: 12.5,
+                  fontWeight: 700,
+                  cursor: 'pointer',
+                }}
+              >
+                <span
+                  style={{
+                    width: 8,
+                    height: 8,
+                    borderRadius: '50%',
+                    background: active ? item.color : '#4c6079',
+                  }}
+                />
+                {item.label}
+              </button>
+            );
+          })}
+        </div>
+      )}
+
       {/* Map */}
-      <div className="hud-frame" style={{
-        height: mapHeight, width: '100%', borderRadius: '18px', overflow: 'hidden',
+      <div
+        className="hud-frame"
+        data-map-zoom={mapZoom}
+        data-choropleth-loading={String(districtLoading)}
+        style={{
+        height: mapHeight, minHeight: '380px', width: '100%', borderRadius: '18px', overflow: 'hidden',
         border: '1px solid var(--line, #dbe4ec)', boxShadow: '0 10px 34px rgba(6,11,19,0.18)',
         position: 'relative'
       }}>
@@ -1019,7 +1250,7 @@ const MapView = ({
         </div>
 
         {/* Active Flood Corridor Telemetry Overlay */}
-        {corridorData?.lake && layers.corridor && (
+        {activeCorridorData?.lake && layers.corridor && (
           <div style={{
             position: 'absolute', top: 16, left: 56, zIndex: 1000,
             background: 'rgba(6,16,26,0.92)', backdropFilter: 'blur(14px)',
@@ -1035,44 +1266,46 @@ const MapView = ({
                 type="button"
                 aria-label="Close flood corridor overlay"
                 onClick={() => {
+                  lastExternalCorridorRef.current = null;
+                  onExternalCorridorConsumed?.();
                   setCorridorData(null);
                   setShowBreachSim(false);
                   setBreachData(null);
                   setSimPlaying(false);
                   setSimTimeMin(0);
                 }}
-                style={{ background: 'none', border: 'none', color: '#8ea3ba', cursor: 'pointer', fontSize: 16 }}
+                style={{ background: 'none', border: 'none', color: '#8ea3ba', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', padding: 2 }}
               >
-                ×
+                <CloseXIcon size={14} />
               </button>
             </div>
             <div style={{ fontSize: 15, fontWeight: 800, marginBottom: 4 }}>
-              {corridorData.lake.name}
+              {activeCorridorData.lake.name}
             </div>
             <div style={{ fontSize: 12, color: '#8ea3ba', marginBottom: 10 }}>
-              {corridorData.lake.basin_name} · {corridorData.lake.river}
+              {activeCorridorData.lake.basin_name} · {activeCorridorData.lake.river}
             </div>
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8, fontSize: 12, marginBottom: 10 }}>
               <div style={{ background: 'rgba(255,255,255,0.04)', padding: '6px 8px', borderRadius: 8 }}>
                 <div style={{ fontSize: 10, color: '#8ea3ba' }}>PEAK DISCHARGE (Qp)</div>
-                <div style={{ fontWeight: 800, color: '#f472b6' }}>{corridorData.lake.peak_discharge_m3s?.toLocaleString()} m³/s</div>
+                <div style={{ fontWeight: 800, color: '#f472b6' }}>{activeCorridorData.lake.peak_discharge_m3s?.toLocaleString()} m³/s</div>
               </div>
               <div style={{ background: 'rgba(255,255,255,0.04)', padding: '6px 8px', borderRadius: 8 }}>
                 <div style={{ fontSize: 10, color: '#8ea3ba' }}>OUTBURST VOLUME</div>
-                <div style={{ fontWeight: 800, color: '#38bdf8' }}>{corridorData.lake.estimated_volume_million_m3} M m³</div>
+                <div style={{ fontWeight: 800, color: '#38bdf8' }}>{activeCorridorData.lake.estimated_volume_million_m3} M m³</div>
               </div>
               <div style={{ background: 'rgba(255,255,255,0.04)', padding: '6px 8px', borderRadius: 8 }}>
                 <div style={{ fontSize: 10, color: '#8ea3ba' }}>GLACIER FEEDER</div>
-                <div style={{ fontWeight: 800, color: '#5eead4' }}>{corridorData.lake.nearest_glacier_km} km</div>
+                <div style={{ fontWeight: 800, color: '#5eead4' }}>{activeCorridorData.lake.nearest_glacier_km} km</div>
               </div>
               <div style={{ background: 'rgba(255,255,255,0.04)', padding: '6px 8px', borderRadius: 8 }}>
                 <div style={{ fontSize: 10, color: '#8ea3ba' }}>CORRIDOR LENGTH</div>
-                <div style={{ fontWeight: 800, color: '#f5a524' }}>{corridorData.lake.total_corridor_km} km</div>
+                <div style={{ fontWeight: 800, color: '#f5a524' }}>{activeCorridorData.lake.total_corridor_km} km</div>
               </div>
             </div>
             <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
               <a
-                href={getSitrepPdfUrl(corridorData.lake.id)}
+                href={getSitrepPdfUrl(activeCorridorData.lake.id)}
                 target="_blank"
                 rel="noreferrer"
                 style={{
@@ -1116,9 +1349,9 @@ const MapView = ({
                 type="button"
                 aria-label="Close spatial query results"
                 onClick={() => setSpatialResult(null)}
-                style={{ background: 'none', border: 'none', color: '#8ea3ba', cursor: 'pointer', fontSize: 15 }}
+                style={{ background: 'none', border: 'none', color: '#8ea3ba', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', padding: 2 }}
               >
-                ×
+                <CloseXIcon size={14} />
               </button>
             </div>
 
@@ -1207,8 +1440,10 @@ const MapView = ({
                 type="button"
                 aria-label="Close Map Layers panel"
                 onClick={() => setShowLayersPanel(false)}
-                style={{ background: 'none', border: 'none', cursor: 'pointer', fontSize: 16, color: '#8ea3ba' }}
-              >×</button>
+                style={{ background: 'none', border: 'none', cursor: 'pointer', color: '#8ea3ba', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', padding: 2 }}
+              >
+                <CloseXIcon size={14} />
+              </button>
             </div>
 
             {[
@@ -1221,17 +1456,24 @@ const MapView = ({
                 color: '#f5a524',
                 icon: '📊',
               },
-              ...(corridorData ? [
+              ...(activeCorridorData ? [
                 { key: 'corridor', label: 'Flood Routing Trace', color: '#ec4899', icon: '🌊' },
               ] : []),
               { key: 'danger', label: 'Danger Zone', color: '#f0433a', icon: '🔴' },
               { key: 'warning', label: 'Warning Zone', color: '#f5a524', icon: '🟠' },
-            ].map((item) => (
+              { key: 'ogc_inundation', label: 'Inundation Zones', color: '#f0433a', icon: '🌊' },
+              { key: 'ogc_bathymetry', label: 'Bathymetry', color: '#38bdf8', icon: '🧭' },
+              { key: 'ogc_satellite', label: 'OGC Satellite', color: '#5eead4', icon: '🛰️' },
+            ].map((item) => {
+              const isOn = Boolean(layers[item.key]);
+              return (
               <button
                 key={item.key}
                 type="button"
                 role="switch"
-                aria-checked={Boolean(layers[item.key])}
+                aria-checked={isOn}
+                aria-pressed={isOn}
+                data-active={String(isOn)}
                 onClick={() => toggleLayer(item.key)}
                 style={{
                   width: '100%',
@@ -1239,28 +1481,38 @@ const MapView = ({
                   textAlign: 'left',
                   display: 'flex', alignItems: 'center', gap: 12,
                   padding: '9px 12px', borderRadius: 10, cursor: 'pointer',
-                  background: layers[item.key] ? 'rgba(94,234,212,0.08)' : 'transparent',
+                  background: isOn ? 'rgba(94,234,212,0.08)' : 'transparent',
                   marginBottom: 6, transition: 'all 0.15s ease'
                 }}
               >
                 <span style={{
                   width: 18, height: 18, borderRadius: 5, flexShrink: 0,
                   border: `2px solid ${item.color}`,
-                  background: layers[item.key] ? item.color : 'transparent',
+                  background: isOn ? item.color : 'transparent',
                   display: 'flex', alignItems: 'center', justifyContent: 'center'
                 }}>
-                  {layers[item.key] && (
+                  {isOn && (
                     <span style={{ color: '#06131a', fontSize: 11, fontWeight: 800 }}>✓</span>
                   )}
                 </span>
                 <span style={{ fontSize: 15 }}>{item.icon}</span>
                 <span style={{ fontSize: 13.5, fontWeight: 600, color: '#eaf4f8' }}>{item.label}</span>
               </button>
-            ))}
+              );
+            })}
           </div>
         )}
 
-        <MapContainer center={[36.2, 74.5]} zoom={7} style={{ height: '100%', width: '100%' }}>
+        <MapContainer
+          center={[36.2, 74.5]}
+          zoom={7}
+          zoomAnimation={!prefersReducedMotion}
+          markerZoomAnimation={!prefersReducedMotion}
+          fadeAnimation={!prefersReducedMotion}
+          style={{ height: '100%', width: '100%', minHeight: '380px' }}
+        >
+          <MapRefSync mapRef={leafletMapRef} onZoomChange={setMapZoom} />
+          <MapResizeController resizeTrigger={resizeTrigger} />
           <ScaleControl />
           <MapFlyToController flyTarget={flyTarget} />
           <MapInteractionEvents
@@ -1276,6 +1528,37 @@ const MapView = ({
             subdomains={MAP_LAYERS[activeLayer].subdomains || ['a', 'b', 'c']}
             maxZoom={20}
           />
+
+          {layers.ogc_satellite && (
+            <TileLayer
+              key="ogc-satellite-basemap"
+              url={getOgcTileUrl('satellite_basemap')}
+              opacity={0.78}
+              zIndex={410}
+              maxZoom={18}
+              attribution="GLOF Portal OGC Satellite"
+            />
+          )}
+          {layers.ogc_inundation && (
+            <TileLayer
+              key="ogc-inundation-zones"
+              url={getOgcTileUrl('inundation_zones')}
+              opacity={0.75}
+              zIndex={430}
+              maxZoom={18}
+              attribution="GLOF Portal OGC Inundation"
+            />
+          )}
+          {layers.ogc_bathymetry && (
+            <TileLayer
+              key="ogc-bathymetry"
+              url={getOgcTileUrl('bathymetry')}
+              opacity={0.85}
+              zIndex={440}
+              maxZoom={18}
+              attribution="GLOF Portal OGC Bathymetry"
+            />
+          )}
 
           {layers.provincial && provincialData && (
             <GeoJSON
@@ -1312,14 +1595,14 @@ const MapView = ({
           )}
 
           {/* Active Flood Routing Corridor & Glacier Feeder LineStrings */}
-          {corridorData && layers.corridor && glacierLine && (
+          {activeCorridorData && layers.corridor && glacierLine && (
             <Polyline
               positions={glacierLine.geometry.coordinates.map(([lon, lat]) => [lat, lon])}
               pathOptions={{ color: '#38bdf8', weight: 3, dashArray: '5 5' }}
             />
           )}
 
-          {corridorData && layers.corridor && downstreamLine && (
+          {activeCorridorData && layers.corridor && downstreamLine && (
             <Polyline
               positions={downstreamLine.geometry.coordinates.map(([lon, lat]) => [lat, lon])}
               pathOptions={{ color: '#ec4899', weight: 4, opacity: 0.95 }}
@@ -1327,14 +1610,14 @@ const MapView = ({
           )}
 
           {/* Animated Wavefront Progressive Trail & Crest Marker */}
-          {corridorData && layers.corridor && showBreachSim && wavefrontState.trail.length > 1 && (
+          {activeCorridorData && layers.corridor && activeShowBreachSim && wavefrontState.trail.length > 1 && (
             <Polyline
               positions={wavefrontState.trail}
               pathOptions={{ color: '#fbbf24', weight: 6, opacity: 0.92 }}
             />
           )}
 
-          {corridorData && layers.corridor && showBreachSim && wavefrontState.position && (
+          {activeCorridorData && layers.corridor && activeShowBreachSim && wavefrontState.position && (
             <CircleMarker
               center={wavefrontState.position}
               radius={10}
@@ -1347,21 +1630,89 @@ const MapView = ({
             >
               <Tooltip permanent direction="top" offset={[0, -10]}>
                 <span style={{ fontFamily: 'monospace', fontSize: 11, fontWeight: 700 }}>
-                  Wavefront T+{Math.round(simTimeMin)}m · {wavefrontState.distanceKm.toFixed(1)} km
+                  Wavefront T+{Math.round(activeSimTimeMin)}m · {wavefrontState.distanceKm.toFixed(1)} km
                 </span>
               </Tooltip>
             </CircleMarker>
           )}
 
-          {corridorData && layers.corridor && storageNodes.map((node, idx) => {
+          {/* Vulnerable Infrastructure Exposure Layer (Roads [lon,lat]->[lat,lon], Bridges, Villages) */}
+          {exposureData?.roads?.map((road, idx) => {
+            const coords = road?.geometry?.coordinates || [];
+            if (coords.length < 2) return null;
+            // Convert GeoJSON [lon, lat] to Leaflet [lat, lon]
+            const latLngs = coords.map(([lon, lat]) => [lat, lon]);
+            const color = EXPOSURE_SEVERITY_COLORS[road.severity] || '#f5a524';
+            return (
+              <Polyline
+                key={`exp-road-${road.id || idx}`}
+                positions={latLngs}
+                pathOptions={{ color, weight: 4, opacity: 0.9, dashArray: '6 4' }}
+              >
+                <Popup>
+                  <div style={{ minWidth: 190 }}>
+                    <div style={{ fontSize: 10.5, fontWeight: 800, color, textTransform: 'uppercase' }}>
+                      Exposed Road · {road.severity}
+                    </div>
+                    <div style={{ fontSize: 13.5, fontWeight: 800, color: '#0c1826', margin: '3px 0' }}>{road.name}</div>
+                    <div style={{ fontSize: 12, color: '#334155' }}>
+                      Class: <strong>{road.road_class || 'Highway'}</strong><br />
+                      Distance: <strong>{road.distance_km} km</strong> · ETA: <strong>{road.eta_min} min</strong><br />
+                      Stage Rise: <strong>+{road.stage_rise_m} m</strong>
+                    </div>
+                  </div>
+                </Popup>
+              </Polyline>
+            );
+          })}
+
+          {[...(exposureData?.bridges || []), ...(exposureData?.villages || [])].map((asset, idx) => {
+            if (asset.latitude == null || asset.longitude == null) return null;
+            const color = EXPOSURE_SEVERITY_COLORS[asset.severity] || '#38bdf8';
+            const isVillage = asset.category === 'village';
+            return (
+              <CircleMarker
+                key={`exp-asset-${asset.id || idx}`}
+                center={[asset.latitude, asset.longitude]}
+                radius={isVillage ? 8 : 6}
+                pathOptions={{
+                  color: '#ffffff',
+                  fillColor: color,
+                  fillOpacity: 0.95,
+                  weight: 2,
+                }}
+              >
+                <Popup>
+                  <div style={{ minWidth: 195 }}>
+                    <div style={{ fontSize: 10.5, fontWeight: 800, color, textTransform: 'uppercase' }}>
+                      {isVillage ? 'Exposed Village' : 'Exposed Bridge'} · {asset.severity}
+                    </div>
+                    <div style={{ fontSize: 13.5, fontWeight: 800, color: '#0c1826', margin: '3px 0' }}>{asset.name}</div>
+                    <div style={{ fontSize: 12, color: '#334155' }}>
+                      Distance: <strong>{asset.distance_km} km</strong> · ETA: <strong>{asset.eta_min} min</strong><br />
+                      Stage Rise: <strong>+{asset.stage_rise_m} m</strong> · Q: <strong>{Number(asset.attenuated_q_m3s || 0).toLocaleString()} m³/s</strong>
+                      {isVillage && asset.population != null && (
+                        <>
+                          <br />
+                          Est. Population: <strong>{Number(asset.population).toLocaleString()}</strong>
+                        </>
+                      )}
+                    </div>
+                  </div>
+                </Popup>
+              </CircleMarker>
+            );
+          })}
+
+          {activeCorridorData && layers.corridor && storageNodes.map((node, idx) => {
             const [lon, lat] = node.geometry.coordinates;
             const props = node.properties || {};
-            const simNode = breachData?.downstream_nodes?.[idx];
+            const simNode = activeBreachData?.downstream_nodes?.[idx];
             const isInundating =
-              showBreachSim &&
+              activeShowBreachSim &&
               simNode &&
-              simTimeMin >= Number(simNode.eta_min) &&
-              simTimeMin <= Number(simNode.recession_min);
+              activeSimTimeMin >= Number(simNode.eta_min) &&
+              activeSimTimeMin <= Number(simNode.recession_min);
             const activeFill =
               simNode?.severity === 'Critical'
                 ? '#f0433a'
@@ -1464,6 +1815,7 @@ const MapView = ({
                 key={lake.id}
                 position={[lake.latitude, lake.longitude]}
                 icon={get3DMarkerIcon(risk)}
+                eventHandlers={markerClickHandlers.get(lake.id)}
               >
                 <Popup>
                   <div style={{ minWidth: '240px', padding: '4px' }}>
@@ -1503,7 +1855,10 @@ const MapView = ({
                     <div style={{ display: 'flex', flexDirection: 'column', gap: '7px' }}>
                       <button
                         type="button"
-                        onClick={() => setSelectedLake(lake)}
+                        onClick={() => {
+                          onLakeFocusRef.current?.(lake);
+                          setSelectedLakeRef.current?.(lake);
+                        }}
                         className="btn-3d"
                         style={{
                           width: '100%', padding: '8px 0', borderRadius: '8px', border: 'none',
