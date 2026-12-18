@@ -5,7 +5,6 @@ from pathlib import Path
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, FileResponse
-from fastapi.staticfiles import StaticFiles
 from slowapi import Limiter, _rate_limit_exceeded_handler
 from slowapi.util import get_remote_address
 from slowapi.errors import RateLimitExceeded
@@ -149,51 +148,21 @@ def _seed_and_backfill_geometries():
     """Populate lakes, default analyst user, and backfill point/polygon geometries + risk index."""
     from app.api.routers.lakes import KNOWN_LAKES_SEED, _db_geom_value
     from app.core.auth import get_password_hash
+    from app.db.seed_sync import sync_known_lakes
     from app.models.lake import Lake as LakeModel, KnownLake as KnownLakeModel
     from app.models.user import User as UserModel, Role as UserRole
     from app.services.geometry_utils import make_geodesic_ellipse_geojson
-    from app.utils.risk import calculate_risk, compute_glof_risk_index
+    from app.utils.risk import compute_glof_risk_index
 
     db = SessionLocal()
     try:
         should_seed = os.getenv("SEED_ON_START", "1") in ("1", "true", "True", "yes")
         now_utc = datetime.now(timezone.utc).replace(tzinfo=None)
-        if should_seed and db.query(LakeModel).count() == 0:
-            for item in KNOWN_LAKES_SEED:
-                area_ha = item.get("area_ha")
-                risk = calculate_risk(area_ha or 0)
-                risk_idx = compute_glof_risk_index(area_ha)
-                pt_wkt = f"POINT({item['longitude']} {item['latitude']})"
-                b_json, b_wkt = make_geodesic_ellipse_geojson(
-                    item["latitude"], item["longitude"], area_ha
-                )
-                db.add(LakeModel(
-                    name=item["name"],
-                    area_ha=area_ha,
-                    risk_level=risk,
-                    latitude=item["latitude"],
-                    longitude=item["longitude"],
-                    geom=_db_geom_value(pt_wkt),
-                    boundary_geojson=b_json,
-                    boundary_geom=_db_geom_value(b_wkt),
-                    glof_risk_index=risk_idx,
-                    updated_at=now_utc,
-                    updated_by="system_seed",
-                ))
-            db.commit()
-        if should_seed and db.query(KnownLakeModel).count() == 0:
-            for item in KNOWN_LAKES_SEED:
-                pt_wkt = f"POINT({item['longitude']} {item['latitude']})"
-                db.add(KnownLakeModel(
-                    name=item["name"],
-                    latitude=item["latitude"],
-                    longitude=item["longitude"],
-                    area_ha=item.get("area_ha"),
-                    district=item.get("district"),
-                    source="manual",
-                    geom=_db_geom_value(pt_wkt),
-                ))
-            db.commit()
+        if should_seed:
+            seed_names = {item["name"] for item in KNOWN_LAKES_SEED}
+            existing_lake_names = {name for (name,) in db.query(LakeModel.name).all()}
+            insert_missing_lakes = (len(existing_lake_names) == 0) or bool(existing_lake_names & seed_names)
+            sync_known_lakes(db, now_utc=now_utc, insert_missing_lakes=insert_missing_lakes)
 
         if should_seed and db.query(UserModel).count() == 0:
             default_user = (os.getenv("GLOF_DEFAULT_USER") or "analyst").strip() or "analyst"
@@ -292,24 +261,96 @@ def api_root(request: Request):
     return {"message": "GLOF Portal Backend is running!"}
 
 
+def _safe_static_file(base_dir: Path, rel_path: str) -> Path | None:
+    """Resolve `rel_path` strictly inside `base_dir`, preventing path traversal."""
+    try:
+        root_resolved = base_dir.resolve()
+        candidate = (root_resolved / rel_path).resolve()
+        if not candidate.is_relative_to(root_resolved):
+            return None
+        if candidate.is_file():
+            return candidate
+    except Exception:
+        return None
+    return None
+
+
+def _media_type_for_geo(path: Path) -> str | None:
+    suffix = path.suffix.lower()
+    if suffix == ".geojson":
+        return "application/geo+json"
+    if suffix == ".json":
+        return "application/json"
+    return None
+
+
 @app.get("/")
 def root():
     index = STATIC_DIR / "index.html"
     if index.is_file():
-        return FileResponse(index)
+        return FileResponse(index, headers={"Cache-Control": "no-cache"})
     return {"message": "GLOF Portal Backend is running!", "docs": "/docs"}
 
 
-if STATIC_DIR.is_dir():
-    assets = STATIC_DIR / "assets"
-    if assets.is_dir():
-        app.mount("/assets", StaticFiles(directory=str(assets)), name="assets")
+@app.get("/assets/{asset_path:path}")
+def serve_static_asset(asset_path: str):
+    assets_dir = STATIC_DIR / "assets"
+    candidate = _safe_static_file(assets_dir, asset_path)
+    if candidate is None:
+        return JSONResponse({"detail": "Not found"}, status_code=404)
+    return FileResponse(
+        candidate,
+        headers={"Cache-Control": "public, max-age=31536000, immutable"},
+    )
 
+
+@app.get("/geo/{geo_path:path}")
+def serve_static_geo(geo_path: str):
+    geo_dir = STATIC_DIR / "geo"
+    candidate = _safe_static_file(geo_dir, geo_path)
+    if candidate is None:
+        fallback_geo = Path(__file__).resolve().parent.parent.parent / "frontend" / "public" / "geo"
+        if not (STATIC_DIR / "geo").is_dir() and fallback_geo.is_dir():
+            candidate = _safe_static_file(fallback_geo, geo_path)
+    if candidate is None:
+        return JSONResponse({"detail": "Not found"}, status_code=404)
+    return FileResponse(
+        candidate,
+        media_type=_media_type_for_geo(candidate),
+        headers={"Cache-Control": "public, max-age=86400"},
+    )
+
+
+@app.get("/arcgis/{arcgis_path:path}")
+def serve_static_arcgis(arcgis_path: str):
+    static_arcgis = STATIC_DIR / "arcgis"
+    if static_arcgis.is_dir():
+        candidate = _safe_static_file(static_arcgis, arcgis_path)
+    else:
+        data_arcgis = Path(__file__).resolve().parent / "data" / "arcgis"
+        candidate = _safe_static_file(data_arcgis, arcgis_path)
+    if candidate is None:
+        return JSONResponse({"detail": "Not found"}, status_code=404)
+    return FileResponse(
+        candidate,
+        media_type=_media_type_for_geo(candidate),
+        headers={"Cache-Control": "public, max-age=86400"},
+    )
+
+
+if STATIC_DIR.is_dir():
     @app.get("/{full_path:path}")
     def spa_fallback(full_path: str):
-        if full_path.startswith(("lakes", "gee", "risk", "reports", "analytics", "auth", "early-warning", "ogc", "docs", "openapi", "redoc", "health", "api", "assets", "weather")):
+        if full_path.startswith((
+            "lakes", "gee", "risk", "reports", "analytics", "auth",
+            "early-warning", "ogc", "docs", "openapi", "redoc", "health",
+            "api", "assets", "weather", "geo", "arcgis",
+        )):
             return JSONResponse({"detail": "Not found"}, status_code=404)
-        candidate = STATIC_DIR / full_path
-        if candidate.is_file():
+        candidate = _safe_static_file(STATIC_DIR, full_path)
+        if candidate is not None:
             return FileResponse(candidate)
-        return FileResponse(STATIC_DIR / "index.html")
+        index_file = _safe_static_file(STATIC_DIR, "index.html")
+        if index_file is None:
+            return JSONResponse({"detail": "Not found"}, status_code=404)
+        return FileResponse(index_file, headers={"Cache-Control": "no-cache"})

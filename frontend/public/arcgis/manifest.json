@@ -1,0 +1,56 @@
+{
+  "generated_by": "ArcGIS Pro / ArcPy",
+  "spatial_reference": "EPSG:4326",
+  "global_morans_i": {
+    "index": -0.046202,
+    "z_score": -0.295071,
+    "p_value": 0.76794,
+    "distance_band_m": 60000
+  },
+  "assets": [
+    {
+      "id": "glof_hotspot_gi_star",
+      "name": "Getis-Ord Gi* GLOF Hotspots",
+      "description": "ArcGIS Pro Getis-Ord Gi* spatial clustering (60 km fixed Euclidean band on GLOF risk index across 46 verified lakes).",
+      "url": "/arcgis/glof_hotspot_gi_star.geojson",
+      "geometry_type": "Point",
+      "feature_count": 46,
+      "style_hint": "hotspot",
+      "arcgis_tool": "arcpy.stats.HotSpots",
+      "size_kb": 10.6
+    },
+    {
+      "id": "glof_lake_hazard_buffers",
+      "name": "Lake Hazard Impact Buffers",
+      "description": "ArcGIS Pro variable-radius hazard impact zones (Buffer_analysis by lake risk tier and outburst volume, simplified to 150 m).",
+      "url": "/arcgis/glof_lake_hazard_buffers.geojson",
+      "geometry_type": "Polygon",
+      "feature_count": 46,
+      "style_hint": "buffer",
+      "arcgis_tool": "arcpy.analysis.Buffer",
+      "size_kb": 28.5
+    },
+    {
+      "id": "glof_hazard_zones_dissolved",
+      "name": "Dissolved Regional Hazard Envelopes",
+      "description": "ArcGIS Pro dissolved multi-lake impact envelopes grouped by High, Medium, and Low hazard classifications.",
+      "url": "/arcgis/glof_hazard_zones_dissolved.geojson",
+      "geometry_type": "Polygon",
+      "feature_count": 44,
+      "style_hint": "hazard_zone",
+      "arcgis_tool": "arcpy.management.Dissolve",
+      "size_kb": 20.9
+    },
+    {
+      "id": "glof_weighted_mean_centers",
+      "name": "Volume-Weighted GLOF Mean Centers",
+      "description": "ArcGIS Pro geographic mean centers weighted by estimated outburst volume and grouped by hazard tier.",
+      "url": "/arcgis/glof_weighted_mean_centers.geojson",
+      "geometry_type": "Point",
+      "feature_count": 3,
+      "style_hint": "mean_center",
+      "arcgis_tool": "arcpy.stats.MeanCenter",
+      "size_kb": 0.6
+    }
+  ]
+}

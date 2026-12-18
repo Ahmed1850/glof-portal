@@ -86,7 +86,7 @@ export default function LakeDossierModal({
     return () => controller.abort();
   }, [lake?.id, tempDelta]);
 
-  // Fetch Area Time-Series (always 200) + optional live GEE thumbnails/history when GEE is ready
+  // Fetch Area Time-Series (always 200) + optional on-demand GEE thumbnails/history when GEE is ready
   useEffect(() => {
     if (!lake?.id) return undefined;
     const controller = new AbortController();

@@ -16,8 +16,12 @@ import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
 import { IconSatellite, IconMoon, IconMap, IconGlobe, IconMountain, IconDownload } from './Icons';
 import {
+  fetchArcgisAssets,
+  fetchArcgisLayerGeoJson,
   fetchDistrictAnalytics,
+  fetchDistrictsGeoJson,
   fetchFloodCorridor,
+  fetchProvincialBoundaryGeoJson,
   fetchSpatialSearch,
   getLakesGeoJsonUrl,
   getOgcTileUrl,
@@ -396,6 +400,9 @@ const MapView = ({
   const [districtsData, setDistrictsData] = useState(null);
   const [districtAnalytics, setDistrictAnalytics] = useState(null);
   const [districtLoading, setDistrictLoading] = useState(false);
+  const [arcgisManifest, setArcgisManifest] = useState({ available: false, assets: [] });
+  const [arcgisEnabled, setArcgisEnabled] = useState({});
+  const [arcgisLayerData, setArcgisLayerData] = useState({});
   const [loadError, setLoadError] = useState(null);
   const [actionError, setActionError] = useState(null);
 
@@ -425,22 +432,42 @@ const MapView = ({
   const [simPlaying, setSimPlaying] = useState(false);
 
   useEffect(() => {
-    fetch('/geo/glof_provincial_boundary.geojson')
-      .then((res) => {
-        if (!res.ok) throw new Error(`Provincial file not found (${res.status})`);
-        return res.json();
-      })
+    const controller = new AbortController();
+    fetchProvincialBoundaryGeoJson({ signal: controller.signal })
       .then((data) => setProvincialData(data))
-      .catch((err) => setLoadError(err.message));
+      .catch((err) => {
+        if (!isAbortError(err)) setLoadError(err.message);
+      });
 
-    fetch('/geo/glof_districts.geojson')
-      .then((res) => {
-        if (!res.ok) throw new Error(`Districts file not found (${res.status})`);
-        return res.json();
-      })
+    fetchDistrictsGeoJson({ signal: controller.signal })
       .then((data) => setDistrictsData(data))
-      .catch((err) => setLoadError(err.message));
+      .catch((err) => {
+        if (!isAbortError(err)) setLoadError(err.message);
+      });
+
+    fetchArcgisAssets({ signal: controller.signal })
+      .then((manifest) => {
+        if (manifest) setArcgisManifest(manifest);
+      })
+      .catch(() => {});
+
+    return () => controller.abort();
   }, []);
+
+  const toggleArcgisAsset = async (asset) => {
+    const nextOn = !arcgisEnabled[asset.id];
+    setArcgisEnabled((prev) => ({ ...prev, [asset.id]: nextOn }));
+    if (nextOn && !arcgisLayerData[asset.id] && asset.url) {
+      try {
+        const geo = await fetchArcgisLayerGeoJson(asset.url);
+        if (geo) {
+          setArcgisLayerData((prev) => ({ ...prev, [asset.id]: geo }));
+        }
+      } catch {
+        // graceful no-op
+      }
+    }
+  };
 
   // Fetch district analytics when Choropleth layer is enabled
   useEffect(() => {
@@ -1235,7 +1262,7 @@ const MapView = ({
         position: 'relative'
       }}>
 
-        {/* Live WGS84 Coordinate Telemetry HUD */}
+        {/* Active WGS84 Coordinate Telemetry HUD */}
         <div style={{
           position: 'absolute', bottom: 14, left: 14, zIndex: 1000,
           background: 'rgba(6,16,26,0.86)', backdropFilter: 'blur(10px)',
@@ -1500,6 +1527,61 @@ const MapView = ({
               </button>
               );
             })}
+
+            {/* ArcGIS Pro Geoprocessing Overlays */}
+            <div style={{ marginTop: 10, paddingTop: 10, borderTop: '1px solid rgba(103, 232, 249, 0.16)' }}>
+              <div className="mono-label" style={{ fontSize: 9.5, color: '#38bdf8', fontWeight: 700, marginBottom: 8 }}>
+                ArcGIS Pro Geoprocessing
+              </div>
+              {arcgisManifest?.assets?.length > 0 ? (
+                arcgisManifest.assets.map((asset) => {
+                  const isOn = Boolean(arcgisEnabled[asset.id]);
+                  return (
+                    <button
+                      key={asset.id}
+                      type="button"
+                      role="switch"
+                      aria-checked={isOn}
+                      onClick={() => toggleArcgisAsset(asset)}
+                      style={{
+                        width: '100%',
+                        border: 'none',
+                        textAlign: 'left',
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: 10,
+                        padding: '7px 10px',
+                        borderRadius: 9,
+                        cursor: 'pointer',
+                        background: isOn ? 'rgba(56,189,248,0.12)' : 'transparent',
+                        marginBottom: 4,
+                      }}
+                    >
+                      <span
+                        style={{
+                          width: 16,
+                          height: 16,
+                          borderRadius: 4,
+                          flexShrink: 0,
+                          border: '2px solid #38bdf8',
+                          background: isOn ? '#38bdf8' : 'transparent',
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                        }}
+                      >
+                        {isOn && <span style={{ color: '#06131a', fontSize: 10, fontWeight: 800 }}>✓</span>}
+                      </span>
+                      <span style={{ fontSize: 12.5, fontWeight: 600, color: '#eaf4f8' }}>{asset.name}</span>
+                    </button>
+                  );
+                })
+              ) : (
+                <div style={{ fontSize: 11.5, color: '#8ea3ba', padding: '4px 6px' }}>
+                  ArcGIS Pro layers: awaiting export
+                </div>
+              )}
+            </div>
           </div>
         )}
 
@@ -1578,6 +1660,43 @@ const MapView = ({
               onEachFeature={spatialMode ? undefined : onEachDistrict}
             />
           )}
+
+          {/* ArcGIS Pro Exported Web Layers */}
+          {(arcgisManifest?.assets || []).map((asset) => {
+            if (!arcgisEnabled[asset.id] || !arcgisLayerData[asset.id]) return null;
+            const isHotspot = /hotspot|gi/i.test(`${asset.id} ${asset.name} ${asset.style_hint || ''}`);
+            return (
+              <GeoJSON
+                key={`arcgis-${asset.id}`}
+                data={arcgisLayerData[asset.id]}
+                style={(feature) => {
+                  const p = feature?.properties || {};
+                  if (isHotspot) {
+                    const giBin = Number(p.Gi_Bin ?? p.gi_bin ?? 0);
+                    const z = Number(p.GiZScore ?? p.z_score ?? 0);
+                    const hot = giBin > 0 || z > 1.65;
+                    const cold = giBin < 0 || z < -1.65;
+                    const color = hot ? '#f0433a' : cold ? '#38bdf8' : '#f5a524';
+                    return { color, weight: 2, fillColor: color, fillOpacity: 0.34 };
+                  }
+                  return { color: '#f5a524', weight: 1.8, dashArray: '4 3', fillColor: '#f5a524', fillOpacity: 0.22 };
+                }}
+                pointToLayer={(feature, latlng) => {
+                  const p = feature?.properties || {};
+                  const giBin = Number(p.Gi_Bin ?? p.gi_bin ?? 0);
+                  const z = Number(p.GiZScore ?? p.z_score ?? 0);
+                  const fill = giBin > 0 || z > 1.65 ? '#f0433a' : giBin < 0 || z < -1.65 ? '#38bdf8' : '#f5a524';
+                  return L.circleMarker(latlng, {
+                    radius: 7,
+                    color: '#ffffff',
+                    weight: 1.5,
+                    fillColor: fill,
+                    fillOpacity: 0.85,
+                  });
+                }}
+              />
+            );
+          })}
 
           {/* Spatial Query Search Circle */}
           {spatialResult?.center && (

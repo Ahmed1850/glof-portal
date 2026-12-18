@@ -280,7 +280,7 @@ export function ToastProvider({ children }) {
 
         {/* Toast Stack */}
         <div
-          aria-live="polite"
+          role="status"
           aria-relevant="additions removals"
           style={{
             position: 'fixed',

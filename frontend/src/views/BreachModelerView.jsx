@@ -1,7 +1,17 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  Bar,
+  BarChart,
+  CartesianGrid,
+  Legend,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from 'recharts';
 import BreachSimulatorPanel from '../components/BreachSimulatorPanel';
 import MapView from '../components/MapView';
-import { fetchFloodCorridor, fetchLakeExposure, isAbortError } from '../api';
+import { fetchFloodCorridor, fetchGeeExposure, fetchLakeExposure, isAbortError } from '../api';
 
 const CATEGORY_FILTERS = [
   { id: 'all', label: 'All Assets' },
@@ -40,6 +50,14 @@ export default function BreachModelerView({
   const [breachData, setBreachData] = useState(null);
   const [simTimeMin, setSimTimeMin] = useState(0);
   const [simPlaying, setSimPlaying] = useState(false);
+
+  // WorldPop Regional Population Exposure Scan
+  const [populationRisk, setPopulationRisk] = useState('All');
+  const [popExposureData, setPopExposureData] = useState({});
+  const [popExposureLoading, setPopExposureLoading] = useState(false);
+  const [exposureLimit, setExposureLimit] = useState(10);
+  const [exposureProgress, setExposureProgress] = useState(null);
+  const [exposureMeta, setExposureMeta] = useState(null);
 
   // Fetch flood corridor when selectedLakeId changes
   useEffect(() => {
@@ -107,6 +125,71 @@ export default function BreachModelerView({
 
   const summary = exposureData?.summary || {};
   const downstreamNodes = breachData?.downstream_nodes || [];
+
+  const fetchExposureForLakes = async (lakesList, limitOverride) => {
+    const limit = Number(limitOverride ?? exposureLimit) || 10;
+    setPopExposureLoading(true);
+    setExposureProgress({ done: 0, total: 0, current: null });
+    setExposureMeta(null);
+    const riskRank = { High: 0, Medium: 1, Low: 2 };
+    const eligible = lakesList
+      .filter((l) => {
+        const r = calculateRisk(l.area_ha, l.risk_level);
+        return (r === 'High' || r === 'Medium') && l.latitude != null && l.longitude != null;
+      })
+      .sort((a, b) => {
+        const ra = riskRank[calculateRisk(a.area_ha, a.risk_level)] ?? 9;
+        const rb = riskRank[calculateRisk(b.area_ha, b.risk_level)] ?? 9;
+        if (ra !== rb) return ra - rb;
+        return (Number(b.area_ha) || 0) - (Number(a.area_ha) || 0);
+      });
+    const targets = eligible.slice(0, Math.max(1, Math.min(limit, 15)));
+    const highCount = targets.filter((l) => calculateRisk(l.area_ha, l.risk_level) === 'High').length;
+    setExposureProgress({ done: 0, total: targets.length, current: null });
+
+    const results = {};
+    for (let i = 0; i < targets.length; i += 1) {
+      const lake = targets[i];
+      setExposureProgress({ done: i, total: targets.length, current: lake.name });
+      try {
+        const risk = calculateRisk(lake.area_ha, lake.risk_level);
+        const data = await fetchGeeExposure(lake.latitude, lake.longitude, risk);
+        results[lake.id] = { ...data, lake_name: lake.name, risk_level: risk };
+      } catch {
+        results[lake.id] = {
+          danger_population: 0,
+          warning_population: 0,
+          error: true,
+          lake_name: lake.name,
+          risk_level: calculateRisk(lake.area_ha, lake.risk_level),
+        };
+      }
+      setPopExposureData({ ...results });
+    }
+    setExposureMeta({
+      limit,
+      analysed: targets.length,
+      eligible: eligible.length,
+      high: highCount,
+      medium: targets.length - highCount,
+      names: targets.map((l) => l.name),
+    });
+    setPopExposureLoading(false);
+    setExposureProgress(null);
+  };
+
+  const topExposureData = lakes
+    .filter((l) => popExposureData[l.id])
+    .sort((a, b) => (popExposureData[b.id]?.danger_population || 0) - (popExposureData[a.id]?.danger_population || 0))
+    .slice(0, 5)
+    .map((l) => ({
+      name: l.name.length > 14 ? `${l.name.slice(0, 12)}…` : l.name,
+      danger: popExposureData[l.id]?.danger_population || 0,
+      warning: popExposureData[l.id]?.warning_population || 0,
+    }));
+
+  const totalDangerPop = Object.values(popExposureData).reduce((s, e) => s + (e.danger_population || 0), 0);
+  const totalWarningPop = Object.values(popExposureData).reduce((s, e) => s + (e.warning_population || 0), 0);
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 22 }}>
@@ -399,6 +482,112 @@ export default function BreachModelerView({
               )}
             </tbody>
           </table>
+        </div>
+      </div>
+
+      {/* WorldPop Regional Population Exposure Scan */}
+      <div style={{ ...cardStyle, padding: 22 }}>
+        <div style={eyebrow}>WorldPop Scan Settings</div>
+        <h3 style={{ ...sectionTitle, marginBottom: 12 }}>Population Exposure Scan</h3>
+        <div className="grid-3" style={{ marginBottom: 16 }}>
+          <div style={{ padding: 14, borderRadius: 12, background: pal.panelAlt, border: `1px solid ${pal.border}` }}>
+            <div className="mono-label" style={{ fontSize: 10, color: pal.mid }}>Lakes Analysed</div>
+            <div style={{ fontFamily: 'var(--font-mono)', fontSize: 24, fontWeight: 700, color: pal.signal }}>
+              {Object.keys(popExposureData).length}
+            </div>
+          </div>
+          <div style={{ padding: 14, borderRadius: 12, background: pal.panelAlt, border: `1px solid ${pal.border}` }}>
+            <div className="mono-label" style={{ fontSize: 10, color: pal.mid }}>People in Danger Zones</div>
+            <div style={{ fontFamily: 'var(--font-mono)', fontSize: 24, fontWeight: 700, color: '#f0433a' }}>
+              {totalDangerPop.toLocaleString()}
+            </div>
+          </div>
+          <div style={{ padding: 14, borderRadius: 12, background: pal.panelAlt, border: `1px solid ${pal.border}` }}>
+            <div className="mono-label" style={{ fontSize: 10, color: pal.mid }}>People in Warning Zones</div>
+            <div style={{ fontFamily: 'var(--font-mono)', fontSize: 24, fontWeight: 700, color: '#f5a524' }}>
+              {totalWarningPop.toLocaleString()}
+            </div>
+          </div>
+        </div>
+
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 14, alignItems: 'center', marginBottom: 16 }}>
+          <select
+            aria-label="Exposure lake limit"
+            value={exposureLimit}
+            disabled={popExposureLoading}
+            onChange={(e) => setExposureLimit(Number(e.target.value))}
+            style={{
+              padding: '9px 12px',
+              borderRadius: 10,
+              border: `1px solid ${pal.border}`,
+              background: pal.panelAlt,
+              color: pal.hi,
+              fontWeight: 600,
+            }}
+          >
+            <option value={5}>5 lakes</option>
+            <option value={10}>10 lakes (default)</option>
+            <option value={15}>15 lakes</option>
+          </select>
+          <button
+            type="button"
+            disabled={popExposureLoading || !lakes.length}
+            onClick={() => fetchExposureForLakes(lakes, exposureLimit)}
+            className="btn-3d"
+            style={{
+              padding: '10px 18px',
+              borderRadius: 10,
+              border: 'none',
+              background: popExposureLoading ? '#94a3b8' : 'linear-gradient(135deg,#f0433a,#f5a524)',
+              color: '#fff',
+              fontWeight: 800,
+              cursor: 'pointer',
+            }}
+          >
+            {popExposureLoading
+              ? `Calculating… ${exposureProgress ? `${exposureProgress.done}/${exposureProgress.total}` : ''}`
+              : `Calculate top ${exposureLimit} lakes`}
+          </button>
+          {exposureMeta && (
+            <span style={{ fontSize: 12.5, color: pal.mid }}>
+              Analysed {exposureMeta.analysed} lakes ({exposureMeta.high} High, {exposureMeta.medium} Medium)
+            </span>
+          )}
+        </div>
+
+        {topExposureData.length > 0 && (
+          <ResponsiveContainer width="100%" height={240} minWidth={0}>
+            <BarChart data={topExposureData} layout="vertical" margin={{ top: 5, right: 20, left: 20, bottom: 5 }}>
+              <CartesianGrid strokeDasharray="3 3" stroke={pal.border} />
+              <XAxis type="number" tick={{ fill: pal.mid, fontSize: 12 }} />
+              <YAxis type="category" dataKey="name" width={110} tick={{ fill: pal.hi, fontSize: 12 }} />
+              <Tooltip
+                contentStyle={{
+                  backgroundColor: '#0c1826',
+                  border: `1px solid ${pal.border}`,
+                  borderRadius: 10,
+                  color: '#eaf4f8',
+                  fontSize: 12.5,
+                }}
+              />
+              <Legend />
+              <Bar dataKey="danger" name="Danger Zone" fill="#f0433a" barSize={14} isAnimationActive={false} />
+              <Bar dataKey="warning" name="Warning Zone" fill="#f5a524" barSize={14} isAnimationActive={false} />
+            </BarChart>
+          </ResponsiveContainer>
+        )}
+
+        <div style={{ marginTop: 18 }}>
+          <MapView
+            selectedRisk={populationRisk}
+            setSelectedRisk={setPopulationRisk}
+            lakes={lakes}
+            setSelectedLake={onOpenLakeDetails}
+            loading={false}
+            showZones={true}
+            mapHeight="420px"
+            resizeTrigger="breach-exposure"
+          />
         </div>
       </div>
     </div>

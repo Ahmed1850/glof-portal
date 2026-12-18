@@ -1,7 +1,8 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useToast } from '../components/ToastProvider';
 import {
   API_BASE,
+  fetchArcgisAssets,
   getExportCsvUrl,
   getExportGeoJsonUrl,
   getOgcTileUrl,
@@ -28,6 +29,15 @@ export default function GisExchangeHubView({
   const [downloadingQlr, setDownloadingQlr] = useState(false);
   const [downloadingCsv, setDownloadingCsv] = useState(false);
   const [downloadingGeoJson, setDownloadingGeoJson] = useState(false);
+  const [arcgisManifest, setArcgisManifest] = useState({ available: false, assets: [] });
+
+  useEffect(() => {
+    fetchArcgisAssets()
+      .then((res) => {
+        if (res) setArcgisManifest(res);
+      })
+      .catch(() => {});
+  }, []);
 
   const originPrefix =
     typeof window !== 'undefined' && !API_BASE ? window.location.origin : API_BASE;
@@ -125,7 +135,7 @@ TARGET_LAKE_ID = ${selectedLakeId || 1}
             <div style={eyebrow}>QGIS Desktop Integration (R3)</div>
             <h3 style={sectionTitle}>One-Click QGIS Layer Definition (.qlr)</h3>
             <p style={{ margin: '6px 0 0', fontSize: 13.5, color: pal.mid, lineHeight: 1.5 }}>
-              Generates an XML <code>.qlr</code> definition pointing to the live OGC WFS polygon layer with pre-baked
+              Generates an XML <code>.qlr</code> definition pointing to the active OGC WFS polygon layer with pre-baked
               graduated symbology mapped to <code>glof_risk_index</code>.
             </p>
           </div>
@@ -415,6 +425,87 @@ TARGET_LAKE_ID = ${selectedLakeId || 1}
             {pyqgisSnippet}
           </pre>
         </div>
+      </div>
+
+      {/* ArcGIS Pro Exported Web-Ready Assets */}
+      <div style={{ ...cardStyle, padding: 24 }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12, flexWrap: 'wrap', marginBottom: 12 }}>
+          <div>
+            <div style={eyebrow}>ArcGIS Pro / ArcPy Pipeline Exports</div>
+            <h3 style={sectionTitle}>Web-Ready ArcGIS Pro GeoJSON Assets</h3>
+          </div>
+          <span
+            className="mono-label"
+            style={{
+              padding: '5px 12px',
+              borderRadius: 999,
+              fontSize: 10.5,
+              fontWeight: 700,
+              background: arcgisManifest?.assets?.length ? 'rgba(45,212,142,0.14)' : 'rgba(245,165,36,0.14)',
+              color: arcgisManifest?.assets?.length ? '#2dd48e' : '#f5a524',
+            }}
+          >
+            {arcgisManifest?.assets?.length ? `${arcgisManifest.assets.length} ArcGIS Layers Active` : 'Awaiting ArcGIS Export'}
+          </span>
+        </div>
+
+        {arcgisManifest?.assets?.length > 0 ? (
+          <div className="grid-2">
+            {arcgisManifest.assets.map((asset) => {
+              const fullUrl = toDisplayUrl(asset.url);
+              return (
+                <div
+                  key={asset.id}
+                  style={{
+                    padding: 14,
+                    borderRadius: 12,
+                    background: pal.panelAlt,
+                    border: `1px solid ${pal.border}`,
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 8,
+                  }}
+                >
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                    <span style={{ fontWeight: 700, color: pal.hi, fontSize: 13.5 }}>{asset.name}</span>
+                    <span className="mono-label" style={{ fontSize: 10, color: pal.accent }}>
+                      {asset.geometry_type} · {asset.feature_count} features
+                    </span>
+                  </div>
+                  {asset.description && (
+                    <div style={{ fontSize: 12, color: pal.mid }}>{asset.description}</div>
+                  )}
+                  <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+                    <code style={{ flex: 1, fontFamily: 'var(--font-mono)', fontSize: 11, color: pal.signal, wordBreak: 'break-all' }}>
+                      {fullUrl}
+                    </code>
+                    <button
+                      type="button"
+                      onClick={() => copyText(asset.name, fullUrl)}
+                      style={{
+                        padding: '4px 10px',
+                        borderRadius: 7,
+                        border: `1px solid ${pal.border}`,
+                        background: pal.panel,
+                        color: pal.signal,
+                        fontSize: 11.5,
+                        fontWeight: 700,
+                        cursor: 'pointer',
+                      }}
+                    >
+                      Copy URL
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        ) : (
+          <p style={{ margin: 0, fontSize: 13, color: pal.mid }}>
+            ArcGIS Pro geoprocessing outputs (KDE Hazard Density, Getis-Ord Gi* Hotspots, Watershed Buffers) will appear
+            here automatically once exported to <code>/arcgis/manifest.json</code>.
+          </p>
+        )}
       </div>
     </div>
   );

@@ -126,12 +126,14 @@ export async function buildTempFrontend(outDir) {
 export async function startUiProxyServer({ distDir, apiBaseUrl }) {
   const apiTarget = new URL(apiBaseUrl);
   const resolvedDist = path.resolve(distDir);
+  const proxyAgent = new http.Agent({ keepAlive: false });
 
   const server = http.createServer((req, res) => {
     const reqUrl = new URL(req.url || '/', 'http://127.0.0.1');
     const pathname = decodeURIComponent(reqUrl.pathname);
 
     if (isApiPath(pathname)) {
+      let clientAborted = false;
       const headers = { ...req.headers, host: apiTarget.host };
       const proxyReq = http.request(
         {
@@ -140,13 +142,29 @@ export async function startUiProxyServer({ distDir, apiBaseUrl }) {
           path: reqUrl.pathname + reqUrl.search,
           method: req.method,
           headers,
+          agent: proxyAgent,
         },
         (proxyRes) => {
+          if (clientAborted || res.destroyed || res.writableEnded) {
+            proxyRes.resume();
+            return;
+          }
           res.writeHead(proxyRes.statusCode || 502, proxyRes.headers);
           proxyRes.pipe(res, { end: true });
         },
       );
+      req.on('aborted', () => {
+        clientAborted = true;
+        proxyReq.destroy();
+      });
+      req.on('close', () => {
+        if (!req.complete) {
+          clientAborted = true;
+          proxyReq.destroy();
+        }
+      });
       proxyReq.on('error', (err) => {
+        if (clientAborted || res.destroyed || res.writableEnded) return;
         if (!res.headersSent) {
           res.writeHead(502, { 'Content-Type': 'application/json' });
         }

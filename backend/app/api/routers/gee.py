@@ -7,14 +7,21 @@ from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Query
 from fastapi.responses import Response
+from pydantic import BaseModel, Field, model_validator
 from sqlalchemy.orm import Session
 from slowapi import Limiter
 from slowapi.util import get_remote_address
 
 from app.db.session import get_db
+from app.models.lake import Lake as LakeModel
 from app.utils.gee_detection import (
+    VALID_TILE_LAYERS,
+    analyze_gee_roi,
     estimate_population,
     estimate_lake_exposure,
+    get_gee_catchment_metrics,
+    get_gee_temporal_change,
+    get_gee_tile_layer,
     get_historical_areas,
     get_lake_thumbnail,
     get_lake_thumbnails_pack,
@@ -108,7 +115,6 @@ def status(request: Request):
     try:
         return cascade_status()
     except Exception:
-        # Never break status endpoint
         return {"gee": gee_status(), "cascade": [], "error": "cascade status partial"}
 
 
@@ -194,11 +200,10 @@ def lake_thumbnail(
     buffer_m: float = Query(2000, ge=500, le=50000),
 ):
     """
-    Live satellite thumbnail around the lake.
-    mode=rgb  → Sentinel-2 true color
-    mode=ndwi → Sentinel-2 water highlight
-    mode=sar  → Sentinel-1 VV backscatter (all-weather)
-    Example: /gee/thumbnail?lat=36.318&lon=74.865&mode=sar
+    Satellite thumbnail around the lake.
+    mode=rgb  -> Sentinel-2 true color
+    mode=ndwi -> Sentinel-2 water highlight
+    mode=sar  -> Sentinel-1 VV backscatter (all-weather)
     """
     try:
         result = get_lake_thumbnail(lat, lon, buffer_m=buffer_m, mode=mode)
@@ -220,10 +225,7 @@ def lake_thumbnails_pack(
     buffer_m: float = Query(2000, ge=500, le=50000),
     modes: str = Query("ndwi,rgb,sar"),
 ):
-    """
-    Batch thumbnail URLs in one request (basin / Find Lake UI).
-    modes=ndwi,rgb,sar
-    """
+    """Batch thumbnail URLs in one request (basin / Find Lake UI)."""
     try:
         mode_list = [m.strip() for m in (modes or "").split(",") if m.strip()]
         if not mode_list:
@@ -242,10 +244,7 @@ def lake_thumbnail_image(
     mode: str = Query("ndwi", pattern="^(rgb|ndwi|sar)$"),
     buffer_m: float = Query(8000, ge=500, le=50000),
 ):
-    """
-    Proxy GEE thumbnail as a real PNG so browsers can display it in <img src>.
-    Cached ~20 min to avoid rate-limit storms when switching basins.
-    """
+    """Proxy GEE thumbnail as a real PNG so browsers can display it in <img src>."""
     try:
         data, content_type, source = _fetch_thumb_png(lat, lon, mode, buffer_m)
         return Response(
@@ -260,3 +259,122 @@ def lake_thumbnail_image(
         raise
     except Exception as e:
         raise _gee_http_error(e)
+
+
+class RoiAnalyzeRequest(BaseModel):
+    min_lat: float = Field(..., ge=-90.0, le=90.0)
+    min_lon: float = Field(..., ge=-180.0, le=180.0)
+    max_lat: float = Field(..., ge=-90.0, le=90.0)
+    max_lon: float = Field(..., ge=-180.0, le=180.0)
+
+    @model_validator(mode="after")
+    def _validate_bbox(self):
+        if self.min_lat >= self.max_lat:
+            raise ValueError("min_lat must be strictly less than max_lat")
+        if self.min_lon >= self.max_lon:
+            raise ValueError("min_lon must be strictly less than max_lon")
+        return self
+
+
+@router.get("/tiles/{layer}")
+@limiter.limit("90/minute")
+def gee_tiles(
+    request: Request,
+    layer: str,
+    lat: Optional[float] = Query(None, ge=-90.0, le=90.0),
+    lon: Optional[float] = Query(None, ge=-180.0, le=180.0),
+    year: Optional[int] = Query(None, ge=2015, le=2026),
+):
+    """Return zoomable GEE getMapId() XYZ tile URL with OGC fallback."""
+    if layer not in VALID_TILE_LAYERS:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Unknown GEE layer '{layer}'. Valid layers: {', '.join(VALID_TILE_LAYERS)}",
+        )
+    return get_gee_tile_layer(layer=layer, lat=lat, lon=lon, year=year)
+
+
+@router.get("/temporal-change")
+@limiter.limit("60/minute")
+def gee_temporal_change(
+    request: Request,
+    lat: float = Query(..., ge=-90.0, le=90.0),
+    lon: float = Query(..., ge=-180.0, le=180.0),
+    year_a: int = Query(2018, ge=2015, le=2025),
+    year_b: int = Query(2025, ge=2015, le=2026),
+    db: Session = Depends(get_db),
+):
+    """Dual-date summer NDWI comparison and delta tile URLs."""
+    if year_a >= year_b:
+        raise HTTPException(
+            status_code=422,
+            detail="year_a must be strictly less than year_b",
+        )
+    area_hint = None
+    try:
+        candidates = (
+            db.query(LakeModel)
+            .filter(
+                LakeModel.latitude.isnot(None),
+                LakeModel.longitude.isnot(None),
+                LakeModel.latitude.between(lat - 0.05, lat + 0.05),
+                LakeModel.longitude.between(lon - 0.05, lon + 0.05),
+            )
+            .all()
+        )
+        if candidates:
+            nearest = min(
+                candidates,
+                key=lambda lk: (float(lk.latitude) - lat) ** 2 + (float(lk.longitude) - lon) ** 2,
+            )
+            if nearest.area_ha and float(nearest.area_ha) > 0:
+                area_hint = float(nearest.area_ha)
+    except Exception:
+        area_hint = None
+
+    return get_gee_temporal_change(
+        lat=lat,
+        lon=lon,
+        year_a=year_a,
+        year_b=year_b,
+        lake_area_hint=area_hint,
+    )
+
+
+@router.post("/analyze-roi")
+@limiter.limit("30/minute")
+def gee_analyze_roi(
+    request: Request,
+    payload: RoiAnalyzeRequest,
+    db: Session = Depends(get_db),
+):
+    """Vectorize water polygons inside a bounding box with DB inventory fallback."""
+    db_lakes = (
+        db.query(LakeModel)
+        .filter(
+            LakeModel.latitude.isnot(None),
+            LakeModel.longitude.isnot(None),
+            LakeModel.latitude.between(payload.min_lat, payload.max_lat),
+            LakeModel.longitude.between(payload.min_lon, payload.max_lon),
+        )
+        .all()
+    )
+    return analyze_gee_roi(
+        min_lat=payload.min_lat,
+        min_lon=payload.min_lon,
+        max_lat=payload.max_lat,
+        max_lon=payload.max_lon,
+        db_lakes=db_lakes,
+    )
+
+
+@router.get("/catchment-metrics")
+@limiter.limit("60/minute")
+def gee_catchment_metrics(
+    request: Request,
+    lat: float = Query(..., ge=-90.0, le=90.0),
+    lon: float = Query(..., ge=-180.0, le=180.0),
+    area_ha: float = Query(15.0, gt=0.0, le=50000.0),
+):
+    """Upstream avalanche slope (>=30 deg) & 1 km distal dam slope metrics."""
+    return get_gee_catchment_metrics(lat=lat, lon=lon, area_ha=area_ha)

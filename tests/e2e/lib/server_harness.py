@@ -249,6 +249,62 @@ def verify_backend_static_serving(base_url: str, mode: str = "full") -> dict[str
                 errors.append(f"GET {ap} returned {ra.status_code}")
             else:
                 checks.append(f"GET {ap} -> 200")
+                if mode == "full":
+                    cc = ra.headers.get("cache-control", "").lower()
+                    if "max-age" not in cc or "immutable" not in cc:
+                        errors.append(
+                            f"GET {ap} expected Cache-Control with max-age & immutable, got {ra.headers.get('cache-control')!r}"
+                        )
+                    else:
+                        checks.append(f"GET {ap} Cache-Control={ra.headers.get('cache-control')}")
+
+        if mode == "full":
+            geo_dir = static_dir / "geo"
+            if geo_dir.is_dir():
+                for geo_file in sorted(geo_dir.glob("*.geojson")):
+                    geo_url = f"/geo/{geo_file.name}"
+                    rg = client.get(geo_url)
+                    if rg.status_code != 200:
+                        errors.append(f"GET {geo_url} returned {rg.status_code}")
+                    else:
+                        cc_geo = rg.headers.get("cache-control", "").lower()
+                        if "max-age" not in cc_geo:
+                            errors.append(
+                                f"GET {geo_url} expected Cache-Control with max-age, got {rg.headers.get('cache-control')!r}"
+                            )
+                        else:
+                            checks.append(f"GET {geo_url} -> 200 Cache-Control={rg.headers.get('cache-control')}")
+
+            arcgis_dir = static_dir / "arcgis"
+            arcgis_manifest = arcgis_dir / "manifest.json"
+            if arcgis_manifest.is_file():
+                rm = client.get("/arcgis/manifest.json")
+                if rm.status_code != 200:
+                    errors.append(f"GET /arcgis/manifest.json returned {rm.status_code}")
+                else:
+                    cc_arc = rm.headers.get("cache-control", "").lower()
+                    if "max-age" not in cc_arc:
+                        errors.append(
+                            f"GET /arcgis/manifest.json expected Cache-Control with max-age, got {rm.headers.get('cache-control')!r}"
+                        )
+                    else:
+                        checks.append(
+                            f"GET /arcgis/manifest.json -> 200 Cache-Control={rm.headers.get('cache-control')}"
+                        )
+            if arcgis_dir.is_dir():
+                for arc_file in sorted(arcgis_dir.glob("*.geojson")):
+                    arc_url = f"/arcgis/{arc_file.name}"
+                    ra_geo = client.get(arc_url)
+                    if ra_geo.status_code != 200:
+                        errors.append(f"GET {arc_url} returned {ra_geo.status_code}")
+                    else:
+                        cc_ag = ra_geo.headers.get("cache-control", "").lower()
+                        if "max-age" not in cc_ag:
+                            errors.append(
+                                f"GET {arc_url} expected Cache-Control with max-age, got {ra_geo.headers.get('cache-control')!r}"
+                            )
+                        else:
+                            checks.append(f"GET {arc_url} -> 200 Cache-Control={ra_geo.headers.get('cache-control')}")
 
         assets_dir = static_dir / "assets"
         if assets_dir.is_dir():

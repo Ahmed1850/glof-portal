@@ -3,14 +3,27 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync, spawn } from 'node:child_process';
 
-const IGNORED_THIRD_PARTY_HOSTS = [
+export const IGNORED_THIRD_PARTY_HOSTS = [
   'unpkg.com',
   'fonts.googleapis.com',
   'fonts.gstatic.com',
   'basemaps.cartocdn.com',
   'server.arcgisonline.com',
+  'services.arcgisonline.com',
+  'basemaps-api.arcgis.com',
+  'tiles.arcgis.com',
+  'www.arcgis.com',
+  'earthengine.googleapis.com',
+  'mt0.google.com',
+  'mt1.google.com',
+  'mt2.google.com',
+  'mt3.google.com',
+  's3.amazonaws.com',
+  'open-meteo.com',
   'cdnjs.cloudflare.com',
 ];
+
+const WEBGL_ERR_RE = /webgl|swiftshader|gl_invalid|context lost|shader|failed to initialize webgl/i;
 
 export function findBrowserExecutable() {
   const localAppData = process.env.LOCALAPPDATA || '';
@@ -74,6 +87,7 @@ export class CdpBrowser {
 
     this.dialogs = [];
     this.pageErrors = [];
+    this.webglErrors = [];
     this.consoleErrors = [];
     this.sameOriginServerErrors = [];
     this.apiResponses = [];
@@ -91,7 +105,10 @@ export class CdpBrowser {
       `--user-data-dir=${this.userDataDir}`,
       '--no-first-run',
       '--no-default-browser-check',
-      '--disable-gpu',
+      '--use-gl=angle',
+      '--use-angle=swiftshader',
+      '--enable-webgl',
+      '--enable-unsafe-swiftshader',
       '--disable-extensions',
       '--disable-background-networking',
       '--window-size=1440,900',
@@ -121,6 +138,7 @@ export class CdpBrowser {
     await this.send('Runtime.enable');
     await this.send('Network.enable');
     await this.send('DOM.enable');
+    await this.send('Log.enable');
 
     try {
       await this.sendBrowser('Browser.setDownloadBehavior', {
@@ -234,12 +252,27 @@ export class CdpBrowser {
       if (params.type === 'error') {
         const text = (params.args || [])
           .map((a) => a.value ?? a.description ?? '')
-          .join(' ');
-        // Ignore third-party network noise logged by browser console
-        const isThirdParty = IGNORED_THIRD_PARTY_HOSTS.some((h) => text.includes(h));
-        if (!isThirdParty && text) {
-          this.consoleErrors.push(text);
+          .join(' ')
+          .trim();
+        if (!text) return;
+        const frameUrl = params.stackTrace?.callFrames?.[0]?.url || '';
+        const formatted =
+          frameUrl && !text.includes(frameUrl) ? `${text} [${frameUrl}]` : text;
+        if (WEBGL_ERR_RE.test(text)) {
+          this.webglErrors.push(formatted);
         }
+        this.consoleErrors.push(formatted);
+      }
+    } else if (method === 'Log.entryAdded') {
+      const entry = params.entry || {};
+      if (entry.level === 'error') {
+        const url = entry.url || '';
+        const text = entry.text || '';
+        const msg = `${entry.source || 'log'}: ${text}${url ? ` (${url})` : ''}`;
+        if (WEBGL_ERR_RE.test(text)) {
+          this.webglErrors.push(msg);
+        }
+        this.consoleErrors.push(msg);
       }
     } else if (method === 'Network.responseReceived') {
       const resp = params.response || {};
@@ -325,6 +358,7 @@ export class CdpBrowser {
   clearTelemetry() {
     this.dialogs = [];
     this.pageErrors = [];
+    this.webglErrors = [];
     this.consoleErrors = [];
     this.sameOriginServerErrors = [];
     this.apiResponses = [];

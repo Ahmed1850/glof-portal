@@ -1,5 +1,5 @@
 import { motion, useReducedMotion } from 'framer-motion';
-import { IconMountain, IconSatellite, IconGlobe, IconPulseDot, IconShield, IconInfo } from './Icons';
+import { IconMountain, IconSatellite, IconGlobe, IconPulseDot, IconShield, IconInfo, IconCube3D, IconFlask } from './Icons';
 import {
   easeOut,
   fadeUp,
@@ -150,11 +150,35 @@ const FEATURES = [
   {
     icon: IconMountain,
     title: 'Find Lake & Assessment',
-    desc: 'Name search auto-fills coords plus live NDWI, true-color and all-weather SAR for risk profiles',
+    desc: 'Name search auto-fills coords plus on-demand NDWI, true-color and all-weather SAR for risk profiles',
   },
 ];
 
 const SHOWCASE_CAPABILITIES = [
+  {
+    icon: IconCube3D,
+    title: '3D Terrain & Lake Twin',
+    badge: 'MAPLIBRE · ARCGIS',
+    desc: 'Interactive 3D Karakoram terrain with extruded glacial lake columns, camera presets & ArcGIS layers',
+  },
+  {
+    icon: IconFlask,
+    title: 'KASH-GLOF v1 Research Model',
+    badge: '7-PAPER ENSEMBLE',
+    desc: 'Deterministic geomorphic susceptibility S_geo & composite hazard H_KASH with plain-language guidance',
+  },
+  {
+    icon: IconSatellite,
+    title: 'GEE Satellite Lab & Swipe',
+    badge: 'ΔNDWI · ROI SCANNER',
+    desc: 'Streamed Earth Engine raster overlays, dual-date temporal swipe & bounding-box lake vectorizer',
+  },
+  {
+    icon: IconGlobe,
+    title: 'ArcGIS Pro Spatial Layers',
+    badge: 'KDE · Gi* HOTSPOTS',
+    desc: 'Pre-computed ArcPy hazard density contours, Getis-Ord Gi* hotspots & district choropleth analytics',
+  },
   {
     icon: IconPulseDot,
     title: 'Dam-Breach Simulator',
@@ -162,23 +186,23 @@ const SHOWCASE_CAPABILITIES = [
     desc: '0–240 min kinematic flood-wave player, outburst hydrograph Q(t), stage rise & downstream node ETAs',
   },
   {
-    icon: IconSatellite,
-    title: 'Multi-Hazard Triggers',
-    badge: 'THERMAL · GLOFAS · USGS',
-    desc: '14-day melt & freezing-level stress, GloFAS river discharge anomalies & USGS M≥3.5 seismicity',
-  },
-  {
-    icon: IconGlobe,
-    title: 'District Choropleth & GIS',
-    badge: 'RAY-CAST · WKT',
-    desc: 'Point-in-polygon district hazard density, spatial proximity query & RFC 7946 GeoJSON/CSV exports',
-  },
-  {
     icon: IconShield,
     title: 'Sensitivity & Comparison',
     badge: 'MONTE CARLO · SSP',
     desc: 'N=500 uncertainty (P10/P50/P90), +1.5/+3.0°C SSP scenarios, multi-lake radar & domino cascade',
   },
+];
+
+const WORKSPACE_MODULES = [
+  '01 · Sentinel Command',
+  '02 · 3D Terrain Twin',
+  '03 · Satellite Lab',
+  '04 · Lake Registry',
+  '05 · Breach Simulator',
+  '06 · Trigger Watch',
+  '07 · Basin Cascade',
+  '08 · KASH-GLOF Lab',
+  '09 · QGIS & OGC Hub',
 ];
 
 export default function LandingPage({ onLaunch, onEnter, stats, telemetry }) {
@@ -251,13 +275,13 @@ export default function LandingPage({ onLaunch, onEnter, stats, telemetry }) {
         >
           <IconPulseDot color="#2dd48e" />
         </motion.span>
-        <span style={{ color: '#2dd48e' }}>LIVE</span>
+        <span style={{ color: '#2dd48e' }}>OPERATIONAL</span>
         <span style={{ opacity: 0.4 }}>·</span>
         <span>GLOF RISK INTELLIGENCE</span>
         <span style={{ opacity: 0.4 }}>·</span>
-        <span>S2 · S1-SAR · MPC · WORLDPOP</span>
+        <span>3D ARCGIS + MAPLIBRE TWIN</span>
         <span style={{ opacity: 0.4 }}>·</span>
-        <span>BREACH SIM · GLOFAS · USGS</span>
+        <span>KASH-GLOF v1 · GEE SENTINEL LAB</span>
         <span style={{ opacity: 0.4 }}>·</span>
         <span>GILGIT-BALTISTAN</span>
       </motion.div>
@@ -356,9 +380,9 @@ export default function LandingPage({ onLaunch, onEnter, stats, telemetry }) {
               fontSize: 16.5, color: '#8ea3ba', maxWidth: 660, lineHeight: 1.7, marginBottom: 36,
             }}
           >
-            Operational GLOF intelligence for Northern Pakistan — multi-source optical + SAR satellite
-            cascade, hydraulic dam-breach simulation, multi-hazard hydrometeorological &amp; seismic
-            triggers, district risk choropleth, and Monte Carlo SSP sensitivity in one command surface.
+            Operational GLOF intelligence for Northern Pakistan — 3D mountain terrain twin,
+            multi-source optical + SAR satellite workbench, peer-reviewed KASH-GLOF v1 hazard modeling,
+            ArcGIS Pro spatial layers, hydraulic dam-breach simulation, and Monte Carlo SSP sensitivity.
           </motion.p>
 
           <motion.div
@@ -484,6 +508,39 @@ export default function LandingPage({ onLaunch, onEnter, stats, telemetry }) {
             </motion.div>
           </motion.div>
 
+          {/* 9 Single-Purpose Workspaces Pill Strip */}
+          <motion.div
+            variants={fadeUp}
+            className="mono-label"
+            style={{
+              display: 'flex',
+              flexWrap: 'wrap',
+              alignItems: 'center',
+              gap: 8,
+              marginBottom: 24,
+              maxWidth: 960,
+              fontSize: 10,
+              color: '#8ea3ba',
+            }}
+          >
+            <span style={{ color: '#5b7690', marginRight: 4 }}>9 WORKSPACES</span>
+            {WORKSPACE_MODULES.map((mod) => (
+              <span
+                key={mod}
+                style={{
+                  padding: '5px 10px',
+                  borderRadius: 999,
+                  border: '1px solid rgba(103,232,249,0.18)',
+                  background: 'rgba(12,24,38,0.6)',
+                  color: '#cbd5e1',
+                  fontWeight: 600,
+                }}
+              >
+                {mod}
+              </span>
+            ))}
+          </motion.div>
+
           {/* Telemetry panel */}
           <motion.div
             variants={fadeUp}
@@ -495,11 +552,11 @@ export default function LandingPage({ onLaunch, onEnter, stats, telemetry }) {
               border: '1px solid var(--line, rgba(103,232,249,0.14))', borderRadius: 16, maxWidth: 960,
             }}
           >
+            <StatTile value={resolvedStats.tabs || '9'} label="Focused Tabs" sub="Single-purpose views" accent="#5eead4" />
+            <StatTile value={resolvedStats.twin || '3D'} label="Terrain Twin" sub="MapLibre + ArcGIS" accent="#38bdf8" />
+            <StatTile value={resolvedStats.model || 'KASH'} label="GLOF Model" sub="7-paper hazard index" accent="#fbbf24" />
             <StatTile value={resolvedStats.cascade || '4×'} label="Sensor Cascade" sub="GEE · MPC · SAR · DB" accent="#5eead4" />
-            <StatTile value={resolvedStats.sar || 'S1'} label="All-Weather SAR" sub="Cloud-penetrating VV" accent="#fbbf24" />
-            <StatTile value={resolvedStats.history || '11yr'} label="Hybrid History" sub="S2 NDWI + SAR series" accent="#38bdf8" />
-            <StatTile value={resolvedStats.ew || 'EW'} label="Flood Board" sub="Growth · pop · basins" accent="#5eead4" />
-            <StatTile value={resolvedStats.popLimits || '5–15'} label="Pop. Limits" sub="High-risk first scan" accent="#f0433a" />
+            <StatTile value={resolvedStats.popLimits || '5–15'} label="Pop. Limits" sub="WorldPop exposure scan" accent="#f0433a" />
             <StatTile value={resolvedStats.coverage || 'GB'} label="Coverage" sub="Gilgit-Baltistan focus" accent="#38bdf8" />
           </motion.div>
         </motion.div>

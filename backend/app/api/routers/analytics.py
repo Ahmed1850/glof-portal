@@ -12,7 +12,10 @@ Advanced GLOF Analytics Router:
 
 from __future__ import annotations
 
-from typing import Literal, Optional
+import json
+import os
+from pathlib import Path
+from typing import Any, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import Response
@@ -23,6 +26,7 @@ from sqlalchemy.orm import Session
 from app.db.session import get_db
 from app.models.lake import Lake as LakeModel
 from app.services.breach_simulator import simulate_breach
+from app.services.kash_glof import compute_kash_glof, compute_kash_glof_catalog
 from app.services.provider_telemetry import get_providers_snapshot
 from app.services.sensitivity_engine import run_monte_carlo_sensitivity
 from app.services.spatial_analytics import (
@@ -199,3 +203,69 @@ def analytics_hydromet(request: Request, lake_id: int, db: Session = Depends(get
     if lake is None:
         raise HTTPException(status_code=404, detail="Lake not found")
     return get_lake_hydromet(lake, db)
+
+
+def _load_arcgis_manifest() -> dict[str, Any]:
+    app_dir = Path(__file__).resolve().parents[2]      # backend/app
+    backend_dir = app_dir.parent                       # backend
+    repo_root = backend_dir.parent                     # repo root
+    static_dir = Path(os.getenv("GLOF_STATIC_DIR") or (backend_dir / "static"))
+
+    candidates = [
+        app_dir / "data" / "arcgis" / "manifest.json",
+        static_dir / "arcgis" / "manifest.json",
+        repo_root / "frontend" / "public" / "arcgis" / "manifest.json",
+    ]
+    for path in candidates:
+        if path.is_file():
+            try:
+                data = json.loads(path.read_text(encoding="utf-8"))
+                raw_assets = data.get("assets") or data.get("layers") or []
+                normalized = []
+                for idx, item in enumerate(raw_assets):
+                    raw_url = str(item.get("url") or "")
+                    if not raw_url.startswith("/arcgis/"):
+                        fname = item.get("file") or f"{item.get('id', f'layer_{idx}')}.geojson"
+                        raw_url = f"/arcgis/{fname.lstrip('/')}"
+                    if not raw_url.endswith(".geojson"):
+                        raw_url = f"{raw_url}.geojson"
+                    normalized.append({
+                        "id": str(item.get("id") or f"arcgis_{idx}"),
+                        "name": str(item.get("name") or f"ArcGIS Layer {idx + 1}"),
+                        "description": str(item.get("description") or "ArcGIS Pro exported geospatial layer"),
+                        "url": raw_url,
+                        "geometry_type": str(item.get("geometry_type") or "GeoJSON"),
+                        "feature_count": int(item.get("feature_count") or 0),
+                        "style_hint": item.get("style_hint"),
+                    })
+                return {
+                    "generated_by": data.get("generated_by") or "ArcGIS Pro / ArcPy",
+                    "spatial_reference": data.get("spatial_reference") or "EPSG:4326",
+                    "global_morans_i": data.get("global_morans_i"),
+                    "assets": normalized,
+                }
+            except Exception:
+                continue
+    return {"generated_by": "ArcGIS Pro / ArcPy", "assets": []}
+
+
+@router.get("/arcgis-assets")
+@limiter.limit("120/minute")
+def analytics_arcgis_assets(request: Request):
+    return _load_arcgis_manifest()
+
+
+@router.get("/kash-glof")
+@limiter.limit("60/minute")
+def analytics_kash_glof_all(request: Request, db: Session = Depends(get_db)):
+    lakes = db.query(LakeModel).order_by(LakeModel.id.asc()).all()
+    return compute_kash_glof_catalog(lakes)
+
+
+@router.get("/kash-glof/{lake_id}")
+@limiter.limit("120/minute")
+def analytics_kash_glof_lake(request: Request, lake_id: int, db: Session = Depends(get_db)):
+    lake = db.query(LakeModel).filter(LakeModel.id == lake_id).first()
+    if lake is None:
+        raise HTTPException(status_code=404, detail="Lake not found")
+    return compute_kash_glof(lake)

@@ -1,19 +1,21 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import { Component, Suspense, createContext, lazy, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import axios from 'axios';
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
 import LandingPage from './components/LandingPage';
-import LakeDossierModal from './components/LakeDossierModal';
 import { useToast } from './components/ToastProvider';
-import MonitoringView from './views/MonitoringView';
-import BreachModelerView from './views/BreachModelerView';
-import TelemetryView from './views/TelemetryView';
-import GisExchangeHubView from './views/GisExchangeHubView';
 import {
+  IconCube3D,
   IconDashboard,
+  IconFlask,
   IconGlobe,
+  IconLakes,
+  IconLayers,
   IconMountain,
   IconPulseDot,
+  IconSatellite,
+  IconSearch,
   IconShield,
+  IconWave,
 } from './components/Icons';
 import { modalBackdrop, modalPanel, pageTransition } from './motion';
 import {
@@ -24,6 +26,17 @@ import {
   renameLake as apiRenameLake,
 } from './api';
 import './App.css';
+
+const CommandView = lazy(() => import('./views/CommandView'));
+const Terrain3DView = lazy(() => import('./views/Terrain3DView'));
+const SatelliteLabView = lazy(() => import('./views/SatelliteLabView'));
+const LakeRegistryView = lazy(() => import('./views/LakeRegistryView'));
+const BreachModelerView = lazy(() => import('./views/BreachModelerView'));
+const TriggerWatchView = lazy(() => import('./views/TriggerWatchView'));
+const BasinCascadeView = lazy(() => import('./views/BasinCascadeView'));
+const KashGlofView = lazy(() => import('./views/KashGlofView'));
+const GisExchangeHubView = lazy(() => import('./views/GisExchangeHubView'));
+const LakeDossierModal = lazy(() => import('./components/LakeDossierModal'));
 
 const ThemeContext = createContext();
 
@@ -65,53 +78,108 @@ const isUnknownName = (name) => {
   );
 };
 
+const TAB_GROUPS = ['SURVEILLANCE', 'MODELING & SCIENCE', 'EXCHANGE'];
+
 const TAB_ITEMS = [
   {
-    id: 'monitoring',
-    navLabel: 'Real-Time Monitoring',
-    headerTitle: 'Real-Time Monitoring & Sentinel Time-Series',
-    eyebrow: 'Tab 1 · Geospatial & Temporal Analytics',
+    id: 'command',
+    group: 'SURVEILLANCE',
+    navLabel: 'Sentinel Command',
+    subtitle: '2D Atlas & KPIs',
+    headerTitle: 'Sentinel Command & Atlas Overview',
+    eyebrow: '01 · Regional Surveillance',
     Icon: IconDashboard,
   },
   {
+    id: 'terrain3d',
+    group: 'SURVEILLANCE',
+    navLabel: '3D Terrain Twin',
+    subtitle: 'ArcGIS + MapLibre',
+    headerTitle: '3D Glacial Terrain & Lake Twin',
+    eyebrow: '02 · ArcGIS + MapLibre 3D',
+    Icon: IconCube3D,
+  },
+  {
+    id: 'satellite-lab',
+    group: 'SURVEILLANCE',
+    navLabel: 'Satellite Lab',
+    subtitle: 'GEE · Swipe · ROI',
+    headerTitle: 'Satellite Lab & Temporal Change',
+    eyebrow: '03 · GEE Optical & SAR',
+    Icon: IconSatellite,
+  },
+  {
+    id: 'registry',
+    group: 'SURVEILLANCE',
+    navLabel: 'Lake Registry',
+    subtitle: 'Inventory & Radar',
+    headerTitle: 'Glacial Lake Registry & Comparison',
+    eyebrow: '04 · Inventory & Profiling',
+    Icon: IconLakes,
+  },
+  {
     id: 'breach',
-    navLabel: 'Breach & Inundation',
-    headerTitle: 'Hydrological Breach & Inundation Modeler',
-    eyebrow: 'Tab 2 · Dam-Breach & Exposure Twin',
+    group: 'MODELING & SCIENCE',
+    navLabel: 'Breach Simulator',
+    subtitle: 'Qp · ETAs · WorldPop',
+    headerTitle: 'Hydrological Breach & Exposure Simulator',
+    eyebrow: '05 · Dam-Breach Physics',
     Icon: IconShield,
   },
   {
-    id: 'telemetry',
-    navLabel: 'Early Warning Telemetry',
-    headerTitle: 'Early Warning & Hydro-Met Telemetry',
-    eyebrow: 'Tab 3 · Hydro-Met & Basin Cascade',
+    id: 'triggers',
+    group: 'MODELING & SCIENCE',
+    navLabel: 'Trigger Watch',
+    subtitle: 'Hydro-Met & EW',
+    headerTitle: 'Trigger Watch & Early Warning Board',
+    eyebrow: '06 · Hydro-Met & Seismic',
     Icon: IconPulseDot,
   },
   {
-    id: 'gis',
-    navLabel: 'GIS & Data Exchange',
-    headerTitle: 'GIS & Data Exchange Hub (QGIS Integration)',
-    eyebrow: 'Tab 4 · OGC WFS/WMS/XYZ & .qlr',
+    id: 'basins',
+    group: 'MODELING & SCIENCE',
+    navLabel: 'Basin Cascade',
+    subtitle: '9 River Corridors',
+    headerTitle: 'Basin Cascade & Corridor Matrix',
+    eyebrow: '07 · 9 Karakoram Basins',
+    Icon: IconWave,
+  },
+  {
+    id: 'kash-glof',
+    group: 'MODELING & SCIENCE',
+    navLabel: 'KASH-GLOF Lab',
+    subtitle: '7-Paper Model',
+    headerTitle: 'KASH-GLOF v1 Research Hazard Lab',
+    eyebrow: '08 · Peer-Reviewed Model',
+    Icon: IconFlask,
+  },
+  {
+    id: 'ogc-hub',
+    group: 'EXCHANGE',
+    navLabel: 'QGIS & OGC Hub',
+    subtitle: 'WFS · WMS · .qlr',
+    headerTitle: 'QGIS & OGC Data Exchange Hub',
+    eyebrow: '09 · WFS / WMS / XYZ / .qlr',
     Icon: IconGlobe,
   },
 ];
 
 const TOUR_STEPS = [
   {
-    title: 'Real-Time Monitoring & Sentinel Swipe',
-    body: 'Track all monitored glacial lakes across Gilgit-Baltistan, inspect historical vs. latest Sentinel-2/1 imagery with the swipe slider, and spot annual km²/yr expansion anomalies.',
+    title: 'Sentinel Command & Temporal Swipe',
+    body: 'Track monitored glacial lakes across Gilgit-Baltistan with district choropleths, ArcGIS Pro hotspot layers, spatial proximity queries, and regional risk analytics.',
   },
   {
-    title: 'Hydrological Breach & Inundation Modeler',
-    body: 'Simulate Froehlich, Costa, and Walder & O’Connor dam-breach peak discharges, animate downstream flood wavefront ETAs, and toggle OGC Inundation & Bathymetry overlays.',
+    title: '3D Terrain Twin & Satellite Lab',
+    body: 'Fly across 3D Karakoram mountain valleys with extruded glacial lake columns, switch GEE NDWI/SAR/Slope overlays, compare dual-date ΔNDWI imagery, and scan new ROIs.',
   },
   {
-    title: 'Early Warning & Hydro-Met Telemetry',
-    body: 'Monitor live Water Level (m), Air Temperature (°C), and Precipitation (mm) against Watch/Warning/Critical thresholds alongside 3-pillar triggers and Basin Domino Cascade.',
+    title: 'Breach Simulator, Triggers & KASH-GLOF v1',
+    body: 'Simulate Froehlich/Costa/Walder-O’Connor peak discharges, inspect active Water Level/Temp/Precip thresholds and 3-pillar triggers, and explore the 7-paper KASH-GLOF hazard model.',
   },
   {
-    title: 'GIS & Data Exchange Hub (QGIS)',
-    body: 'Export one-click QGIS Layer Definitions (.qlr) with graduated GLOF risk symbology, copy OGC WFS/WMS/XYZ endpoints, or connect via the PyQGIS main_plugin.py sync tool.',
+    title: 'QGIS & OGC Data Exchange Hub',
+    body: 'Export one-click QGIS Layer Definitions (.qlr) with graduated symbology, copy OGC WFS/WMS/XYZ endpoints, or download official SITREP PDFs and ArcGIS Pro layers.',
   },
 ];
 
@@ -173,6 +241,128 @@ const fmtWeather = (v, unit = '') => {
   return `${Number.isInteger(n) ? String(n) : n.toFixed(1)}${unit}`;
 };
 
+function ViewSkeleton({ pal }) {
+  return (
+    <div
+      style={{
+        background: pal.panel,
+        border: `1px solid ${pal.border}`,
+        borderRadius: 18,
+        padding: 40,
+        minHeight: 360,
+        display: 'flex',
+        flexDirection: 'column',
+        alignItems: 'center',
+        justifyContent: 'center',
+        gap: 14,
+        color: pal.mid,
+      }}
+    >
+      <div
+        style={{
+          width: 40,
+          height: 40,
+          borderRadius: '50%',
+          border: '3px solid rgba(94,234,212,0.16)',
+          borderTopColor: pal.accent,
+          animation: 'spin-ring 1s linear infinite',
+        }}
+      />
+      <div className="mono-label" style={{ fontSize: 11 }}>
+        Loading Workspace Module…
+      </div>
+    </div>
+  );
+}
+
+class ViewErrorBoundary extends Component {
+  constructor(props) {
+    super(props);
+    this.state = { error: null };
+  }
+
+  static getDerivedStateFromError(error) {
+    return { error };
+  }
+
+  render() {
+    if (this.state.error) {
+      const { pal, onResetHome } = this.props;
+      return (
+        <div
+          role="alert"
+          data-testid="view-error-boundary"
+          style={{
+            background: pal.panel,
+            border: '1px solid rgba(240,67,58,0.38)',
+            borderRadius: 18,
+            padding: 32,
+            minHeight: 280,
+            display: 'flex',
+            flexDirection: 'column',
+            alignItems: 'center',
+            justifyContent: 'center',
+            textAlign: 'center',
+            gap: 14,
+          }}
+        >
+          <div className="mono-label" style={{ fontSize: 10.5, color: '#f0433a', fontWeight: 700 }}>
+            WORKSPACE VIEW RECOVERY
+          </div>
+          <h3 style={{ margin: 0, fontFamily: 'var(--font-display)', fontSize: 18, color: pal.hi }}>
+            This workspace module encountered a rendering error
+          </h3>
+          <p style={{ margin: 0, maxWidth: 480, fontSize: 13.5, color: pal.mid, lineHeight: 1.5 }}>
+            {this.state.error?.message || 'Unexpected data or rendering failure inside this tab.'}
+          </p>
+          <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', justifyContent: 'center', marginTop: 4 }}>
+            <button
+              type="button"
+              onClick={() => this.setState({ error: null })}
+              className="btn-3d"
+              style={{
+                padding: '9px 18px',
+                borderRadius: 10,
+                border: 'none',
+                background: 'linear-gradient(135deg,#5eead4,#38bdf8)',
+                color: '#06131a',
+                fontWeight: 800,
+                fontSize: 13,
+                cursor: 'pointer',
+              }}
+            >
+              Reload View
+            </button>
+            {onResetHome && (
+              <button
+                type="button"
+                onClick={() => {
+                  this.setState({ error: null });
+                  onResetHome();
+                }}
+                className="btn-3d"
+                style={{
+                  padding: '9px 18px',
+                  borderRadius: 10,
+                  border: `1px solid ${pal.border}`,
+                  background: pal.panelAlt,
+                  color: pal.hi,
+                  fontWeight: 700,
+                  fontSize: 13,
+                  cursor: 'pointer',
+                }}
+              >
+                Return to Sentinel Command
+              </button>
+            )}
+          </div>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
+
 function AppContent() {
   const { theme, toggleTheme } = useTheme();
   const isDark = theme === 'dark';
@@ -180,13 +370,17 @@ function AppContent() {
   const prefersReducedMotion = useReducedMotion();
 
   const [enteredPortal, setEnteredPortal] = useState(false);
-  const [activeTab, setActiveTab] = useState('monitoring');
+  const [activeTab, setActiveTab] = useState('command');
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(
+    () => localStorage.getItem('glof-sidebar-collapsed') === 'true',
+  );
 
   const [lakes, setLakes] = useState([]);
   const [loading, setLoading] = useState(true);
   const [selectedRisk, setSelectedRisk] = useState('All');
   const [selectedLakeId, setSelectedLakeId] = useState(null);
+  const [selectedBasinId, setSelectedBasinId] = useState(null);
   const [geeReady, setGeeReady] = useState(false);
   const [dashboardWeather, setDashboardWeather] = useState(null);
 
@@ -200,12 +394,24 @@ function AppContent() {
   const [renameTarget, setRenameTarget] = useState(null);
   const [newName, setNewName] = useState('');
 
-  // Guided Tour & Provider Telemetry Modals
-  const [tourStep, setTourStep] = useState(null); // null | 0..3
+  // Guided Tour, Providers Telemetry & Ctrl+K Palette Modals
+  const [tourStep, setTourStep] = useState(null);
   const [providersOpen, setProvidersOpen] = useState(false);
   const [providersData, setProvidersData] = useState(null);
   const [providersLoading, setProvidersLoading] = useState(false);
   const [providersError, setProvidersError] = useState(null);
+
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  const [paletteQuery, setPaletteQuery] = useState('');
+  const [paletteIdx, setPaletteIdx] = useState(0);
+
+  const toggleSidebarCollapsed = () => {
+    setSidebarCollapsed((prev) => {
+      const next = !prev;
+      localStorage.setItem('glof-sidebar-collapsed', String(next));
+      return next;
+    });
+  };
 
   const loadLakes = useCallback(async () => {
     try {
@@ -246,7 +452,7 @@ function AppContent() {
     }
   }, [detailLake]);
 
-  const openProvidersDrawer = async () => {
+  const openProvidersDrawer = useCallback(async () => {
     setProvidersOpen(true);
     setProvidersLoading(true);
     setProvidersError(null);
@@ -259,7 +465,84 @@ function AppContent() {
     } finally {
       setProvidersLoading(false);
     }
-  };
+  }, []);
+
+  // Global Ctrl+K / Cmd+K Quick-Jump Listener
+  useEffect(() => {
+    if (!enteredPortal) return undefined;
+    const onKeyDown = (e) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setPaletteOpen((prev) => !prev);
+        setPaletteQuery('');
+        setPaletteIdx(0);
+      } else if (e.key === 'Escape' && paletteOpen) {
+        setPaletteOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [enteredPortal, paletteOpen]);
+
+  const paletteResults = useMemo(() => {
+    const q = paletteQuery.trim().toLowerCase();
+    const tabEntries = TAB_ITEMS.filter(
+      (t) => !q || t.navLabel.toLowerCase().includes(q) || t.subtitle.toLowerCase().includes(q),
+    ).map((t) => ({
+      kind: 'tab',
+      key: `tab-${t.id}`,
+      label: t.navLabel,
+      meta: t.eyebrow,
+      action: () => setActiveTab(t.id),
+    }));
+
+    const lakeEntries = lakes
+      .filter((l) => !q || (l.name || '').toLowerCase().includes(q))
+      .slice(0, q ? 8 : 5)
+      .map((l) => ({
+        kind: 'lake',
+        key: `lake-${l.id}`,
+        label: l.name,
+        meta: `${l.area_ha} ha · ${calculateRisk(l.area_ha, l.risk_level)} Risk`,
+        action: () => {
+          setSelectedLakeId(l.id);
+          setDetailLake(l);
+        },
+      }));
+
+    const quickActions = [
+      {
+        kind: 'action',
+        key: 'act-3d',
+        label: 'Launch 3D Terrain Twin',
+        meta: 'Workspace Shortcut',
+        action: () => setActiveTab('terrain3d'),
+      },
+      {
+        kind: 'action',
+        key: 'act-theme',
+        label: `Switch to ${isDark ? 'Light' : 'Dark'} Theme`,
+        meta: 'Appearance',
+        action: () => toggleTheme(),
+      },
+      {
+        kind: 'action',
+        key: 'act-providers',
+        label: 'Inspect Provider Health & Cache',
+        meta: 'Diagnostics',
+        action: () => openProvidersDrawer(),
+      },
+      {
+        kind: 'action',
+        key: 'act-tour',
+        label: 'Start Portal Guided Tour',
+        meta: 'Onboarding',
+        action: () => setTourStep(0),
+      },
+    ].filter((a) => !q || a.label.toLowerCase().includes(q));
+
+    return [...tabEntries, ...lakeEntries, ...quickActions];
+  }, [paletteQuery, lakes, isDark, toggleTheme, openProvidersDrawer]);
 
   const handleRenameSubmit = async () => {
     const trimmed = newName.trim();
@@ -271,7 +554,6 @@ function AppContent() {
     const prevName = renameTarget?.name;
     if (!targetId) return;
 
-    // Close modal and update state immediately so subsequent UI interactions are unobstructed
     setRenameTarget(null);
     setNewName('');
     setLakes((prev) =>
@@ -300,7 +582,12 @@ function AppContent() {
     setDetailLake(null);
     setSelectedLakeId(lake.id);
     setPendingCorridorTarget({ id: lake.id, seq: Date.now() });
-    setActiveTab('monitoring');
+    setActiveTab('command');
+  };
+
+  const handleViewBasin = (basinId) => {
+    if (basinId) setSelectedBasinId(basinId);
+    setActiveTab('basins');
   };
 
   const selectedLake = useMemo(
@@ -354,7 +641,7 @@ function AppContent() {
 
   return (
     <div className="app-shell" style={{ background: pal.appBg, fontFamily: 'var(--font-body)' }}>
-      {/* Main Column (rendered first in DOM so <header> and app modals precede <aside> and <main>) */}
+      {/* Main Column */}
       <div className="app-main-column" style={{ flex: 1, display: 'flex', flexDirection: 'column', minWidth: 0 }}>
         <header className="app-header" style={{ background: pal.panel, borderBottom: `1px solid ${pal.border}` }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 12, minWidth: 0 }}>
@@ -376,6 +663,25 @@ function AppContent() {
             >
               ☰
             </button>
+            <button
+              type="button"
+              className="desktop-collapse-btn btn-3d"
+              aria-label={sidebarCollapsed ? 'Expand navigation sidebar' : 'Collapse navigation sidebar'}
+              onClick={toggleSidebarCollapsed}
+              title={sidebarCollapsed ? 'Expand Sidebar' : 'Collapse Sidebar'}
+              style={{
+                width: 36,
+                height: 36,
+                borderRadius: 10,
+                border: `1px solid ${pal.border}`,
+                background: pal.panelAlt,
+                color: pal.mid,
+                fontSize: 14,
+                cursor: 'pointer',
+              }}
+            >
+              <IconLayers size={15} color={pal.accent} />
+            </button>
             <div style={{ minWidth: 0 }}>
               <div style={eyebrow}>{activeMeta.eyebrow}</div>
               <h2 style={{ margin: 0, fontFamily: 'var(--font-display)', fontSize: 19, fontWeight: 700, color: pal.hi }}>
@@ -385,6 +691,46 @@ function AppContent() {
           </div>
 
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+            <button
+              type="button"
+              data-testid="quick-jump-trigger"
+              onClick={() => {
+                setPaletteOpen(true);
+                setPaletteQuery('');
+                setPaletteIdx(0);
+              }}
+              className="btn-3d"
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 8,
+                padding: '8px 12px',
+                borderRadius: 10,
+                border: `1px solid ${pal.border}`,
+                background: pal.panelAlt,
+                color: pal.hi,
+                fontSize: 12.5,
+                fontWeight: 700,
+                cursor: 'pointer',
+              }}
+            >
+              <IconSearch size={13} color={pal.accent} />
+              <span>Quick Jump</span>
+              <span
+                className="mono-label"
+                style={{
+                  fontSize: 9.5,
+                  padding: '2px 6px',
+                  borderRadius: 5,
+                  background: pal.panel,
+                  border: `1px solid ${pal.border}`,
+                  color: pal.mid,
+                }}
+              >
+                Ctrl+K
+              </span>
+            </button>
+
             <button
               type="button"
               onClick={() => setTourStep(0)}
@@ -455,26 +801,82 @@ function AppContent() {
           </div>
         </header>
 
-        {/* Unified Lake Dossier Modal (mounted before <main> in DOM for unobstructed dialog button queries) */}
-        {prefersReducedMotion ? (
-          detailLake && (
-            <LakeDossierModal
-              lake={detailLake}
-              onClose={() => setDetailLake(null)}
-              onTraceCorridor={handleTraceCorridorFromModal}
-              lakeWeather={lakeWeather}
-              weatherLoading={weatherLoading}
-              geeReady={geeReady}
-              isDark={isDark}
-              pal={pal}
-              calculateRisk={calculateRisk}
-              RISK_COLOR={RISK_COLOR}
-              fmtWeather={fmtWeather}
-            />
-          )
-        ) : (
-          <AnimatePresence>
-            {detailLake && (
+        {/* Telemetry Status Bar */}
+        <div
+          className="telemetry-strip"
+          style={{
+            background: pal.panelAlt,
+            borderBottom: `1px solid ${pal.border}`,
+            fontSize: 12,
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+            {selectedLake && (
+              <button
+                type="button"
+                onClick={() => setDetailLake(selectedLake)}
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 8,
+                  padding: '4px 10px',
+                  borderRadius: 999,
+                  border: `1px solid ${pal.border}`,
+                  background: pal.panel,
+                  color: pal.hi,
+                  fontSize: 11.5,
+                  fontWeight: 700,
+                  cursor: 'pointer',
+                }}
+              >
+                <span
+                  style={{
+                    width: 7,
+                    height: 7,
+                    borderRadius: '50%',
+                    background: RISK_COLOR[calculateRisk(selectedLake.area_ha, selectedLake.risk_level)] || pal.signal,
+                  }}
+                />
+                Active Lake: {selectedLake.name} ({selectedLake.area_ha} ha)
+              </button>
+            )}
+            <span
+              className="mono-label"
+              style={{
+                padding: '4px 10px',
+                borderRadius: 999,
+                background: pal.panel,
+                border: `1px solid ${pal.border}`,
+                color: pal.signal,
+                fontSize: 10.5,
+                fontWeight: 700,
+              }}
+            >
+              Basin Weather: {dashboardWeather ? `${fmtWeather(dashboardWeather.temperature_2m, '°C')} · ${dashboardWeather.source}` : 'Syncing…'}
+            </span>
+          </div>
+
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+            <span
+              className="mono-label"
+              style={{
+                padding: '4px 10px',
+                borderRadius: 999,
+                background: geeReady ? 'rgba(45,212,142,0.14)' : 'rgba(245,165,36,0.14)',
+                color: geeReady ? '#2dd48e' : '#f5a524',
+                fontSize: 10,
+                fontWeight: 700,
+              }}
+            >
+              {geeReady ? 'GEE Engine Ready' : 'GEE Fallback Ready'}
+            </span>
+          </div>
+        </div>
+
+        {/* Unified Lake Dossier Modal (lazy-loaded) */}
+        <Suspense fallback={null}>
+          {prefersReducedMotion ? (
+            detailLake && (
               <LakeDossierModal
                 lake={detailLake}
                 onClose={() => setDetailLake(null)}
@@ -488,8 +890,149 @@ function AppContent() {
                 RISK_COLOR={RISK_COLOR}
                 fmtWeather={fmtWeather}
               />
-            )}
-          </AnimatePresence>
+            )
+          ) : (
+            <AnimatePresence>
+              {detailLake && (
+                <LakeDossierModal
+                  lake={detailLake}
+                  onClose={() => setDetailLake(null)}
+                  onTraceCorridor={handleTraceCorridorFromModal}
+                  lakeWeather={lakeWeather}
+                  weatherLoading={weatherLoading}
+                  geeReady={geeReady}
+                  isDark={isDark}
+                  pal={pal}
+                  calculateRisk={calculateRisk}
+                  RISK_COLOR={RISK_COLOR}
+                  fmtWeather={fmtWeather}
+                />
+              )}
+            </AnimatePresence>
+          )}
+        </Suspense>
+
+        {/* Quick-Jump Command Palette Modal (Ctrl+K) */}
+        {paletteOpen && (
+          <div
+            onClick={() => setPaletteOpen(false)}
+            style={{
+              position: 'fixed',
+              inset: 0,
+              background: 'rgba(6,11,19,0.72)',
+              backdropFilter: 'blur(5px)',
+              display: 'flex',
+              alignItems: 'flex-start',
+              justifyContent: 'center',
+              paddingTop: 76,
+              paddingLeft: 16,
+              paddingRight: 16,
+              zIndex: 1280,
+            }}
+          >
+            <div
+              role="dialog"
+              aria-modal="true"
+              aria-label="Quick Jump Command Palette"
+              className="hud-frame"
+              onClick={(e) => e.stopPropagation()}
+              style={{
+                width: 'min(580px, 100%)',
+                background: pal.panel,
+                borderRadius: 16,
+                border: `1px solid ${pal.border}`,
+                boxShadow: '0 24px 64px rgba(0,0,0,0.55)',
+                overflow: 'hidden',
+              }}
+            >
+              <div style={{ padding: '12px 16px', borderBottom: `1px solid ${pal.border}`, display: 'flex', alignItems: 'center', gap: 10 }}>
+                <IconSearch size={16} color={pal.accent} />
+                <input
+                  type="text"
+                  autoFocus
+                  value={paletteQuery}
+                  onChange={(e) => {
+                    setPaletteQuery(e.target.value);
+                    setPaletteIdx(0);
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'ArrowDown') {
+                      e.preventDefault();
+                      setPaletteIdx((i) => Math.min(i + 1, Math.max(0, paletteResults.length - 1)));
+                    } else if (e.key === 'ArrowUp') {
+                      e.preventDefault();
+                      setPaletteIdx((i) => Math.max(0, i - 1));
+                    } else if (e.key === 'Enter' && paletteResults[paletteIdx]) {
+                      e.preventDefault();
+                      paletteResults[paletteIdx].action();
+                      setPaletteOpen(false);
+                    }
+                  }}
+                  placeholder="Jump to any of 9 tabs, search a glacial lake, or trigger an action..."
+                  style={{
+                    flex: 1,
+                    border: 'none',
+                    outline: 'none',
+                    background: 'transparent',
+                    color: pal.hi,
+                    fontSize: 14,
+                    fontFamily: 'var(--font-body)',
+                  }}
+                />
+                <button
+                  type="button"
+                  onClick={() => setPaletteOpen(false)}
+                  style={{
+                    padding: '4px 8px',
+                    borderRadius: 6,
+                    border: `1px solid ${pal.border}`,
+                    background: pal.panelAlt,
+                    color: pal.mid,
+                    fontSize: 11,
+                    cursor: 'pointer',
+                  }}
+                >
+                  ESC
+                </button>
+              </div>
+              <div style={{ maxHeight: 340, overflowY: 'auto', padding: 8 }}>
+                {paletteResults.length === 0 ? (
+                  <div style={{ padding: 24, textAlign: 'center', color: pal.mid, fontSize: 13 }}>
+                    No matching tabs, lakes, or commands.
+                  </div>
+                ) : (
+                  paletteResults.map((item, idx) => (
+                    <button
+                      key={item.key}
+                      type="button"
+                      onClick={() => {
+                        item.action();
+                        setPaletteOpen(false);
+                      }}
+                      style={{
+                        width: '100%',
+                        border: 'none',
+                        textAlign: 'left',
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        alignItems: 'center',
+                        padding: '10px 12px',
+                        borderRadius: 10,
+                        cursor: 'pointer',
+                        background: idx === paletteIdx ? 'rgba(94,234,212,0.14)' : 'transparent',
+                        color: pal.hi,
+                      }}
+                    >
+                      <span style={{ fontWeight: 600, fontSize: 13.5 }}>{item.label}</span>
+                      <span className="mono-label" style={{ fontSize: 10, color: pal.mid }}>
+                        {item.meta}
+                      </span>
+                    </button>
+                  ))
+                )}
+              </div>
+            </div>
+          </div>
         )}
 
         {/* Rename Modal */}
@@ -720,7 +1263,9 @@ function AppContent() {
                   ×
                 </button>
               </div>
-              <h3 style={{ margin: '0 0 8px', fontFamily: 'var(--font-display)', fontSize: 18 }}>{TOUR_STEPS[tourStep].title}</h3>
+              <h3 style={{ margin: '0 0 8px', fontFamily: 'var(--font-display)', fontSize: 18 }}>
+                {TOUR_STEPS[tourStep].title}
+              </h3>
               <p style={{ margin: '0 0 20px', fontSize: 13.5, color: pal.mid, lineHeight: 1.55 }}>
                 {TOUR_STEPS[tourStep].body}
               </p>
@@ -921,105 +1466,191 @@ function AppContent() {
         )}
 
         <main className="app-main">
-          {(() => {
-            const tabView = (
-              <>
-                {activeTab === 'monitoring' && (
-                  <MonitoringView
-                    lakes={lakes}
-                    loading={loading}
-                    selectedRisk={selectedRisk}
-                    setSelectedRisk={setSelectedRisk}
-                    selectedLakeId={selectedLakeId}
-                    setSelectedLakeId={setSelectedLakeId}
-                    selectedLake={selectedLake}
-                    dashboardWeather={dashboardWeather}
-                    onOpenLakeDetails={(lake) => {
-                      if (lake?.id) setSelectedLakeId(lake.id);
-                      setDetailLake(lake);
-                    }}
-                    onOpenRenameModal={(lake) => {
-                      setRenameTarget(lake);
-                      setNewName(lake.name || '');
-                    }}
-                    onRefreshLakes={loadLakes}
-                    pendingCorridorTarget={pendingCorridorTarget}
-                    onClearPendingCorridor={() => setPendingCorridorTarget(null)}
-                    geeReady={geeReady}
-                    isDark={isDark}
-                    pal={pal}
-                    cardStyle={cardStyle}
-                    sectionTitle={sectionTitle}
-                    eyebrow={eyebrow}
-                    calculateRisk={calculateRisk}
-                    RISK_COLOR={RISK_COLOR}
-                    isUnknownName={isUnknownName}
-                    fmtWeather={fmtWeather}
-                  />
-                )}
+          <ViewErrorBoundary key={activeTab} pal={pal} onResetHome={() => setActiveTab('command')}>
+            <Suspense fallback={<ViewSkeleton pal={pal} />}>
+            {(() => {
+              const handleOpenLake = (lake) => {
+                if (lake?.id) setSelectedLakeId(lake.id);
+                setDetailLake(lake);
+              };
 
-                {activeTab === 'breach' && (
-                  <BreachModelerView
-                    lakes={lakes}
-                    selectedLakeId={selectedLakeId}
-                    setSelectedLakeId={setSelectedLakeId}
-                    selectedLake={selectedLake}
-                    onOpenLakeDetails={(lake) => {
-                      if (lake?.id) setSelectedLakeId(lake.id);
-                      setDetailLake(lake);
-                    }}
-                    pal={pal}
-                    cardStyle={cardStyle}
-                    sectionTitle={sectionTitle}
-                    eyebrow={eyebrow}
-                    calculateRisk={calculateRisk}
-                  />
-                )}
+              const tabView = (
+                <>
+                  {activeTab === 'command' && (
+                    <CommandView
+                      lakes={lakes}
+                      loading={loading}
+                      selectedRisk={selectedRisk}
+                      setSelectedRisk={setSelectedRisk}
+                      selectedLakeId={selectedLakeId}
+                      setSelectedLakeId={setSelectedLakeId}
+                      dashboardWeather={dashboardWeather}
+                      onOpenLakeDetails={handleOpenLake}
+                      pendingCorridorTarget={pendingCorridorTarget}
+                      onClearPendingCorridor={() => setPendingCorridorTarget(null)}
+                      onNavigateTab={setActiveTab}
+                      isDark={isDark}
+                      pal={pal}
+                      cardStyle={cardStyle}
+                      sectionTitle={sectionTitle}
+                      eyebrow={eyebrow}
+                      calculateRisk={calculateRisk}
+                      RISK_COLOR={RISK_COLOR}
+                      fmtWeather={fmtWeather}
+                    />
+                  )}
 
-                {activeTab === 'telemetry' && (
-                  <TelemetryView
-                    lakes={lakes}
-                    selectedLakeId={selectedLakeId}
-                    setSelectedLakeId={setSelectedLakeId}
-                    selectedLake={selectedLake}
-                    geeReady={geeReady}
-                    isDark={isDark}
-                    pal={pal}
-                    cardStyle={cardStyle}
-                    sectionTitle={sectionTitle}
-                    eyebrow={eyebrow}
-                    calculateRisk={calculateRisk}
-                  />
-                )}
+                  {activeTab === 'terrain3d' && (
+                    <Terrain3DView
+                      lakes={lakes}
+                      selectedLakeId={selectedLakeId}
+                      setSelectedLakeId={setSelectedLakeId}
+                      selectedLake={selectedLake}
+                      onOpenLakeDetails={handleOpenLake}
+                      onNavigateTab={setActiveTab}
+                      pal={pal}
+                      cardStyle={cardStyle}
+                      sectionTitle={sectionTitle}
+                      eyebrow={eyebrow}
+                      calculateRisk={calculateRisk}
+                    />
+                  )}
 
-                {activeTab === 'gis' && (
-                  <GisExchangeHubView
-                    lakes={lakes}
-                    selectedLakeId={selectedLakeId}
-                    setSelectedLakeId={setSelectedLakeId}
-                    selectedLake={selectedLake}
-                    selectedRisk={selectedRisk}
-                    pal={pal}
-                    cardStyle={cardStyle}
-                    sectionTitle={sectionTitle}
-                    eyebrow={eyebrow}
-                    calculateRisk={calculateRisk}
-                  />
-                )}
-              </>
-            );
+                  {activeTab === 'satellite-lab' && (
+                    <SatelliteLabView
+                      lakes={lakes}
+                      selectedLakeId={selectedLakeId}
+                      setSelectedLakeId={setSelectedLakeId}
+                      selectedLake={selectedLake}
+                      onOpenLakeDetails={handleOpenLake}
+                      onRefreshLakes={loadLakes}
+                      geeReady={geeReady}
+                      isDark={isDark}
+                      pal={pal}
+                      cardStyle={cardStyle}
+                      sectionTitle={sectionTitle}
+                      eyebrow={eyebrow}
+                      calculateRisk={calculateRisk}
+                      RISK_COLOR={RISK_COLOR}
+                    />
+                  )}
 
-            if (prefersReducedMotion) {
-              return <div key={activeTab}>{tabView}</div>;
-            }
-            return (
-              <AnimatePresence mode="wait">
-                <motion.div key={activeTab} variants={pageTransition} initial="initial" animate="animate" exit="exit">
-                  {tabView}
-                </motion.div>
-              </AnimatePresence>
-            );
-          })()}
+                  {activeTab === 'registry' && (
+                    <LakeRegistryView
+                      lakes={lakes}
+                      selectedRisk={selectedRisk}
+                      setSelectedRisk={setSelectedRisk}
+                      selectedLakeId={selectedLakeId}
+                      setSelectedLakeId={setSelectedLakeId}
+                      onOpenLakeDetails={handleOpenLake}
+                      onOpenRenameModal={(lake) => {
+                        setRenameTarget(lake);
+                        setNewName(lake.name || '');
+                      }}
+                      onRefreshLakes={loadLakes}
+                      onNavigateTab={setActiveTab}
+                      isDark={isDark}
+                      pal={pal}
+                      cardStyle={cardStyle}
+                      sectionTitle={sectionTitle}
+                      eyebrow={eyebrow}
+                      calculateRisk={calculateRisk}
+                      RISK_COLOR={RISK_COLOR}
+                      isUnknownName={isUnknownName}
+                    />
+                  )}
+
+                  {activeTab === 'breach' && (
+                    <BreachModelerView
+                      lakes={lakes}
+                      selectedLakeId={selectedLakeId}
+                      setSelectedLakeId={setSelectedLakeId}
+                      selectedLake={selectedLake}
+                      onOpenLakeDetails={handleOpenLake}
+                      pal={pal}
+                      cardStyle={cardStyle}
+                      sectionTitle={sectionTitle}
+                      eyebrow={eyebrow}
+                      calculateRisk={calculateRisk}
+                    />
+                  )}
+
+                  {activeTab === 'triggers' && (
+                    <TriggerWatchView
+                      lakes={lakes}
+                      selectedLakeId={selectedLakeId}
+                      setSelectedLakeId={setSelectedLakeId}
+                      selectedLake={selectedLake}
+                      onViewBasin={handleViewBasin}
+                      isDark={isDark}
+                      pal={pal}
+                      cardStyle={cardStyle}
+                      sectionTitle={sectionTitle}
+                      eyebrow={eyebrow}
+                      calculateRisk={calculateRisk}
+                    />
+                  )}
+
+                  {activeTab === 'basins' && (
+                    <BasinCascadeView
+                      lakes={lakes}
+                      selectedBasinId={selectedBasinId}
+                      setSelectedBasinId={setSelectedBasinId}
+                      onOpenLakeDetails={handleOpenLake}
+                      geeReady={geeReady}
+                      pal={pal}
+                      cardStyle={cardStyle}
+                      sectionTitle={sectionTitle}
+                      eyebrow={eyebrow}
+                    />
+                  )}
+
+                  {activeTab === 'kash-glof' && (
+                    <KashGlofView
+                      lakes={lakes}
+                      selectedLakeId={selectedLakeId}
+                      setSelectedLakeId={setSelectedLakeId}
+                      selectedLake={selectedLake}
+                      onOpenLakeDetails={handleOpenLake}
+                      isDark={isDark}
+                      pal={pal}
+                      cardStyle={cardStyle}
+                      sectionTitle={sectionTitle}
+                      eyebrow={eyebrow}
+                      calculateRisk={calculateRisk}
+                    />
+                  )}
+
+                  {activeTab === 'ogc-hub' && (
+                    <GisExchangeHubView
+                      lakes={lakes}
+                      selectedLakeId={selectedLakeId}
+                      setSelectedLakeId={setSelectedLakeId}
+                      selectedLake={selectedLake}
+                      selectedRisk={selectedRisk}
+                      pal={pal}
+                      cardStyle={cardStyle}
+                      sectionTitle={sectionTitle}
+                      eyebrow={eyebrow}
+                      calculateRisk={calculateRisk}
+                    />
+                  )}
+                </>
+              );
+
+              if (prefersReducedMotion) {
+                return <div key={activeTab}>{tabView}</div>;
+              }
+              return (
+                <AnimatePresence mode="wait">
+                  <motion.div key={activeTab} variants={pageTransition} initial="initial" animate="animate" exit="exit">
+                    {tabView}
+                  </motion.div>
+                </AnimatePresence>
+              );
+            })()}
+            </Suspense>
+          </ViewErrorBoundary>
         </main>
       </div>
 
@@ -1029,14 +1660,24 @@ function AppContent() {
         onClick={() => setMobileNavOpen(false)}
       />
 
-      {/* Sidebar (rendered after main column in DOM, positioned left on desktop via CSS order: -1) */}
-      <aside className={`app-sidebar ${mobileNavOpen ? 'open' : ''}`}>
-        <div style={{ marginBottom: 30, display: 'flex', alignItems: 'center', gap: 12, padding: '0 8px' }}>
+      {/* Collapsible Glassmorphic Sidebar */}
+      <aside className={`app-sidebar ${mobileNavOpen ? 'open' : ''} ${sidebarCollapsed ? 'collapsed' : ''}`}>
+        <div
+          style={{
+            marginBottom: 20,
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: sidebarCollapsed ? 'center' : 'flex-start',
+            gap: 12,
+            padding: sidebarCollapsed ? '0' : '0 8px',
+          }}
+        >
           <div
             className="hud-frame"
             style={{
-              width: 42,
-              height: 42,
+              width: 40,
+              height: 40,
+              flexShrink: 0,
               borderRadius: 12,
               background: 'linear-gradient(135deg,#101d2c,#0c1826)',
               border: '1px solid rgba(103,232,249,0.2)',
@@ -1047,65 +1688,110 @@ function AppContent() {
           >
             <IconMountain size={20} color="#5eead4" />
           </div>
-          <div>
-            <h1 style={{ margin: 0, fontFamily: 'var(--font-display)', fontSize: 17, color: '#f8fafc', fontWeight: 700 }}>
-              GLOF Portal
-            </h1>
-            <p style={{ margin: 0, fontFamily: 'var(--font-mono)', fontSize: 9.5, letterSpacing: '0.08em', color: '#5eead4', fontWeight: 600 }}>
-              GIS RISK INTELLIGENCE
-            </p>
-          </div>
+          {!sidebarCollapsed && (
+            <div style={{ minWidth: 0 }}>
+              <h1 style={{ margin: 0, fontFamily: 'var(--font-display)', fontSize: 16.5, color: '#f8fafc', fontWeight: 700 }}>
+                GLOF Portal
+              </h1>
+              <p style={{ margin: 0, fontFamily: 'var(--font-mono)', fontSize: 9.5, letterSpacing: '0.08em', color: '#5eead4', fontWeight: 600 }}>
+                GIS RISK INTELLIGENCE
+              </p>
+            </div>
+          )}
         </div>
 
-        <nav aria-label="Primary 4-tab navigation" style={{ display: 'flex', flexDirection: 'column', gap: 8, flex: 1 }}>
-          {TAB_ITEMS.map((item) => {
-            const active = activeTab === item.id;
-            const Icon = item.Icon;
+        <nav aria-label="Primary 9-tab navigation" style={{ display: 'flex', flexDirection: 'column', gap: 12, flex: 1 }}>
+          {TAB_GROUPS.map((group) => {
+            const items = TAB_ITEMS.filter((t) => t.group === group);
             return (
-              <button
-                key={item.id}
-                type="button"
-                className="btn-3d"
-                aria-current={active ? 'page' : undefined}
-                onClick={() => {
-                  setActiveTab(item.id);
-                  setMobileNavOpen(false);
-                }}
-                style={{
-                  width: '100%',
-                  border: 'none',
-                  textAlign: 'left',
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: 12,
-                  padding: '13px 14px',
-                  borderRadius: 12,
-                  cursor: 'pointer',
-                  fontFamily: 'var(--font-display)',
-                  fontWeight: active ? 700 : 500,
-                  fontSize: 14,
-                  color: active ? '#06131a' : '#8ea3ba',
-                  background: active ? 'linear-gradient(135deg,#5eead4,#38bdf8)' : 'transparent',
-                  boxShadow: active ? '0 4px 18px rgba(94,234,212,0.22)' : 'none',
-                }}
-              >
-                <Icon size={17} color={active ? '#06131a' : '#8ea3ba'} />
-                <span>{item.navLabel}</span>
-              </button>
+              <div key={group} style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                {!sidebarCollapsed && (
+                  <div
+                    className="mono-label"
+                    style={{
+                      fontSize: 9.5,
+                      color: '#5b7690',
+                      padding: '4px 10px 2px',
+                      fontWeight: 700,
+                    }}
+                  >
+                    {group}
+                  </div>
+                )}
+                {items.map((item) => {
+                  const active = activeTab === item.id;
+                  const Icon = item.Icon;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      data-tab={item.id}
+                      data-testid={`nav-tab-${item.id}`}
+                      className="btn-3d"
+                      aria-current={active ? 'page' : undefined}
+                      aria-label={item.navLabel}
+                      title={sidebarCollapsed ? `${item.navLabel} — ${item.subtitle}` : undefined}
+                      onClick={() => {
+                        setActiveTab(item.id);
+                        setMobileNavOpen(false);
+                      }}
+                      style={{
+                        width: '100%',
+                        border: 'none',
+                        textAlign: 'left',
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: sidebarCollapsed ? 'center' : 'flex-start',
+                        gap: 11,
+                        padding: sidebarCollapsed ? '11px 8px' : '10px 12px',
+                        borderRadius: 11,
+                        cursor: 'pointer',
+                        fontFamily: 'var(--font-display)',
+                        fontWeight: active ? 700 : 500,
+                        fontSize: 13.5,
+                        color: active ? '#06131a' : '#8ea3ba',
+                        background: active ? 'linear-gradient(135deg,#5eead4,#38bdf8)' : 'transparent',
+                        boxShadow: active ? '0 4px 16px rgba(94,234,212,0.22)' : 'none',
+                      }}
+                    >
+                      <Icon size={16} color={active ? '#06131a' : '#8ea3ba'} />
+                      {!sidebarCollapsed && (
+                        <span style={{ display: 'flex', flexDirection: 'column', minWidth: 0 }}>
+                          <span style={{ lineHeight: 1.2 }}>{item.navLabel}</span>
+                          <span
+                            style={{
+                              fontSize: 10,
+                              fontFamily: 'var(--font-mono)',
+                              color: active ? 'rgba(6,19,26,0.72)' : '#5b7690',
+                              fontWeight: 600,
+                            }}
+                          >
+                            {item.subtitle}
+                          </span>
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
             );
           })}
         </nav>
 
-        <div style={{ padding: 14, borderRadius: 12, background: '#0c1826', border: '1px solid rgba(103,232,249,0.14)' }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 6 }}>
-            <IconPulseDot color="#2dd48e" />
-            <span style={{ fontFamily: 'var(--font-mono)', fontSize: 10.5, letterSpacing: '0.06em', color: '#2dd48e', fontWeight: 700 }}>
-              SYSTEM ACTIVE
-            </span>
+        {!sidebarCollapsed && (
+          <div style={{ marginTop: 14, padding: 12, borderRadius: 12, background: '#0c1826', border: '1px solid rgba(103,232,249,0.14)' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 4 }}>
+              <IconPulseDot color="#2dd48e" />
+              <span style={{ fontFamily: 'var(--font-mono)', fontSize: 10, letterSpacing: '0.06em', color: '#2dd48e', fontWeight: 700 }}>
+                SYSTEM OPERATIONAL
+              </span>
+            </div>
+            <p style={{ margin: 0, fontSize: 12.5, color: '#f8fafc', fontWeight: 600 }}>Gilgit-Baltistan</p>
+            <p style={{ margin: '2px 0 0', fontFamily: 'var(--font-mono)', fontSize: 10, color: '#4c6079' }}>
+              35.92°N · 74.31°E
+            </p>
           </div>
-          <p style={{ margin: 0, fontSize: 13, color: '#f8fafc', fontWeight: 600 }}>Gilgit-Baltistan</p>
-          <p style={{ margin: '2px 0 0', fontFamily: 'var(--font-mono)', fontSize: 10, color: '#4c6079' }}>35.92°N · 74.31°E</p>
-        </div>
+        )}
       </aside>
     </div>
   );

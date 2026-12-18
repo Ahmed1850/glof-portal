@@ -18,13 +18,11 @@ import {
 import { useToast } from '../components/ToastProvider';
 import {
   API_BASE,
-  fetchBasinCascade,
-  fetchBasins,
   fetchEarlyWarningJobStatus,
   fetchEarlyWarningMonitor,
-  fetchGeeThumbnailsPack,
   fetchLakeHydromet,
   fetchLakeTriggers,
+  fetchRegionalTriggers,
   isAbortError,
   startEarlyWarningJob,
 } from '../api';
@@ -36,19 +34,32 @@ const LEVEL_COLOR = {
   Normal: '#2dd48e',
 };
 
-const CASCADE_COLOR = {
-  Extreme: '#f0433a',
-  High: '#f5a524',
-  Moderate: '#38bdf8',
-  Low: '#2dd48e',
-};
-
 const PRED_COLOR = {
   High: '#f0433a',
   Likely: '#f5a524',
   Possible: '#38bdf8',
   Unlikely: '#2dd48e',
 };
+
+const DEFAULT_THRESHOLDS = {
+  water_level_m: { watch: 1.8, warning: 2.5, critical: 3.4, unit: 'm' },
+  air_temp_c: { watch: 8.0, warning: 14.0, critical: 20.0, unit: '°C' },
+  precipitation_mm: { watch: 15.0, warning: 35.0, critical: 60.0, unit: 'mm' },
+};
+
+function normalizeThresholdBand(raw, fallback) {
+  const src = raw && typeof raw === 'object' ? raw : {};
+  const num = (val, def) => {
+    const n = Number(val);
+    return val != null && val !== '' && Number.isFinite(n) ? n : def;
+  };
+  return {
+    watch: num(src.watch, fallback.watch),
+    warning: num(src.warning, fallback.warning),
+    critical: num(src.critical, fallback.critical),
+    unit: typeof src.unit === 'string' && src.unit ? src.unit : fallback.unit,
+  };
+}
 
 function mergeEwChunks(lakes, lastMeta, partial = false) {
   const counts = { Critical: 0, Warning: 0, Watch: 0, Normal: 0 };
@@ -80,12 +91,12 @@ function mergeEwChunks(lakes, lastMeta, partial = false) {
   };
 }
 
-export default function TelemetryView({
+export default function TriggerWatchView({
   lakes = [],
   selectedLakeId,
   setSelectedLakeId,
   selectedLake,
-  geeReady = false,
+  onViewBasin,
   isDark,
   pal,
   cardStyle,
@@ -95,13 +106,12 @@ export default function TelemetryView({
 }) {
   const toast = useToast();
 
-  // Hydro-Met Telemetry & Physical Triggers
   const [hydrometData, setHydrometData] = useState(null);
   const [hydrometLoading, setHydrometLoading] = useState(false);
   const [hydrometError, setHydrometError] = useState(null);
   const [triggersData, setTriggersData] = useState(null);
+  const [regionalSummary, setRegionalSummary] = useState(null);
 
-  // Early Warning Priority Board
   const [ewData, setEwData] = useState(null);
   const [ewLoading, setEwLoading] = useState(false);
   const [ewProgress, setEwProgress] = useState(null);
@@ -114,15 +124,14 @@ export default function TelemetryView({
     ewAbortRef.current?.abort();
   }, []);
 
-  // GLOF Basins & Domino Cascade
-  const [cascadeData, setCascadeData] = useState(null);
-  const [basinsData, setBasinsData] = useState(null);
-  const [basinsLoading, setBasinsLoading] = useState(false);
-  const [selectedBasinId, setSelectedBasinId] = useState(null);
-  const [basinThumbs, setBasinThumbs] = useState({ ndwi: null, rgb: null, sar: null });
-  const [basinThumbLoading, setBasinThumbLoading] = useState(false);
+  useEffect(() => {
+    const controller = new AbortController();
+    fetchRegionalTriggers({ signal: controller.signal })
+      .then((res) => setRegionalSummary(res))
+      .catch(() => {});
+    return () => controller.abort();
+  }, []);
 
-  // Auto-fetch Hydro-Met & 3-Pillar Triggers for selectedLakeId
   useEffect(() => {
     if (!selectedLakeId) return undefined;
     const controller = new AbortController();
@@ -147,70 +156,6 @@ export default function TelemetryView({
 
     return () => controller.abort();
   }, [selectedLakeId]);
-
-  // Auto-fetch Basin Domino Cascade on mount
-  useEffect(() => {
-    const controller = new AbortController();
-    fetchBasinCascade({ signal: controller.signal })
-      .then((data) => setCascadeData(data))
-      .catch(() => {});
-    return () => controller.abort();
-  }, []);
-
-  const loadBasinsCatalogue = async (targetBasinId) => {
-    setBasinsLoading(true);
-    try {
-      const [basinsRes, cascadeRes] = await Promise.all([
-        fetchBasins(),
-        fetchBasinCascade().catch(() => null),
-      ]);
-      setBasinsData(basinsRes);
-      if (cascadeRes) setCascadeData(cascadeRes);
-      const list = basinsRes?.basins || [];
-      if (list.length > 0) {
-        const chosenId =
-          targetBasinId && list.some((b) => b.id === targetBasinId)
-            ? targetBasinId
-            : list.some((b) => b.id === selectedBasinId)
-              ? selectedBasinId
-              : list[0].id;
-        setSelectedBasinId(chosenId);
-      }
-    } catch (err) {
-      toast.error(err?.detail || 'Failed to load GLOF basins', { title: 'GLOF Basins' });
-      setBasinsData(null);
-    } finally {
-      setBasinsLoading(false);
-    }
-  };
-
-  // Optional live GEE satellite preview for selected basin when GEE is ready
-  useEffect(() => {
-    if (!geeReady || !basinsData?.basins?.length || !selectedBasinId) return;
-    const basin = basinsData.basins.find((b) => b.id === selectedBasinId);
-    const lat = basin?.center?.lat ?? basin?.center?.latitude;
-    const lon = basin?.center?.lon ?? basin?.center?.longitude;
-    if (lat == null || lon == null) return;
-    let active = true;
-    setBasinThumbLoading(true);
-    fetchGeeThumbnailsPack(lat, lon, 12000)
-      .then((pack) => {
-        if (!active) return;
-        const modes = pack?.modes || {};
-        setBasinThumbs({
-          ndwi: modes.ndwi?.url || null,
-          rgb: modes.rgb?.url || null,
-          sar: modes.sar?.url || null,
-        });
-      })
-      .catch(() => {})
-      .finally(() => {
-        if (active) setBasinThumbLoading(false);
-      });
-    return () => {
-      active = false;
-    };
-  }, [geeReady, basinsData, selectedBasinId]);
 
   const fetchEarlyWarningBoard = async (useGee = ewUseGee) => {
     ewAbortRef.current?.abort();
@@ -265,7 +210,9 @@ export default function TelemetryView({
 
         const board =
           snap.result ||
-          (snap.lakes?.length ? mergeEwChunks(snap.lakes, { use_gee: true, gee: snap.gee }, snap.status === 'running') : null);
+          (snap.lakes?.length
+            ? mergeEwChunks(snap.lakes, { use_gee: true, gee: snap.gee }, snap.status === 'running')
+            : null);
         if (board?.lakes?.length) {
           partialLakes = board.lakes;
           setEwData({ ...board, partial: snap.status === 'running', job_id: jobId });
@@ -306,24 +253,28 @@ export default function TelemetryView({
     fontSize: 12.5,
   };
 
-  const series = hydrometData?.series || [];
-  const thresholds = hydrometData?.thresholds || {
-    water_level_m: { watch: 1.8, warning: 2.5, critical: 3.4, unit: 'm' },
-    air_temp_c: { watch: 8.0, warning: 14.0, critical: 20.0, unit: '°C' },
-    precipitation_mm: { watch: 15.0, warning: 35.0, critical: 60.0, unit: 'mm' },
+  const series = Array.isArray(hydrometData?.series) ? hydrometData.series : [];
+  const rawThresholds =
+    hydrometData?.thresholds && typeof hydrometData.thresholds === 'object' ? hydrometData.thresholds : {};
+  const thresholds = {
+    water_level_m: normalizeThresholdBand(rawThresholds.water_level_m, DEFAULT_THRESHOLDS.water_level_m),
+    air_temp_c: normalizeThresholdBand(rawThresholds.air_temp_c, DEFAULT_THRESHOLDS.air_temp_c),
+    precipitation_mm: normalizeThresholdBand(rawThresholds.precipitation_mm, DEFAULT_THRESHOLDS.precipitation_mm),
   };
-  const current = hydrometData?.current || {};
+  const current = hydrometData?.current && typeof hydrometData.current === 'object' ? hydrometData.current : {};
 
-  const counts = ewData?.counts || { Critical: 0, Warning: 0, Watch: 0, Normal: 0 };
-  const board = (ewData?.lakes || []).filter(
-    (row) => ewFilter === 'All' || row?.early_warning?.level === ewFilter,
+  const rawCounts = ewData?.counts && typeof ewData.counts === 'object' ? ewData.counts : {};
+  const counts = {
+    Critical: rawCounts.Critical ?? 0,
+    Warning: rawCounts.Warning ?? 0,
+    Watch: rawCounts.Watch ?? 0,
+    Normal: rawCounts.Normal ?? 0,
+  };
+  const board = (Array.isArray(ewData?.lakes) ? ewData.lakes : []).filter(
+    (row) => row && (ewFilter === 'All' || row?.early_warning?.level === ewFilter),
   );
   const selectedEw = ewSelected || board[0] || null;
   const ewInfo = selectedEw?.early_warning;
-
-  const cascadeBasins = cascadeData?.basins || [];
-  const basinsList = basinsData?.basins || [];
-  const selectedBasin = basinsList.find((b) => b.id === selectedBasinId) || basinsList[0] || null;
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 22 }}>
@@ -347,6 +298,7 @@ export default function TelemetryView({
           </h3>
           <div style={{ fontSize: 12, color: pal.mid, marginTop: 3 }}>
             Source: {hydrometData?.source || `${API_BASE || 'Same-origin'} Hydro-Met Bridge`}
+            {regionalSummary?.regional_status ? ` · Regional Stress: ${regionalSummary.regional_status}` : ''}
           </div>
         </div>
 
@@ -367,7 +319,7 @@ export default function TelemetryView({
               fontWeight: 600,
             }}
           >
-            {lakes.map((l) => (
+            {(Array.isArray(lakes) ? lakes : []).map((l) => (
               <option key={l.id} value={String(l.id)}>
                 {l.name} ({l.area_ha} ha · {calculateRisk(l.area_ha, l.risk_level)})
               </option>
@@ -412,48 +364,64 @@ export default function TelemetryView({
       {/* Current Hydro-Met Reading Strip + Threshold Band Legend */}
       <div className="grid-4">
         <div style={{ ...cardStyle, padding: 16 }}>
-          <div className="mono-label" style={{ fontSize: 10, color: pal.mid }}>Water Level</div>
+          <div className="mono-label" style={{ fontSize: 10, color: pal.mid }}>
+            Water Level
+          </div>
           <div style={{ fontFamily: 'var(--font-mono)', fontSize: 24, fontWeight: 700, color: '#38bdf8' }}>
             {current.water_level_m != null ? `${current.water_level_m} m` : '— m'}
           </div>
           <div style={{ fontSize: 11.5, color: pal.mid, marginTop: 4 }}>
-            Watch {thresholds.water_level_m.watch}m · Warning {thresholds.water_level_m.warning}m · Critical {thresholds.water_level_m.critical}m
+            Watch {thresholds.water_level_m.watch}m · Warning {thresholds.water_level_m.warning}m · Critical{' '}
+            {thresholds.water_level_m.critical}m
           </div>
         </div>
 
         <div style={{ ...cardStyle, padding: 16 }}>
-          <div className="mono-label" style={{ fontSize: 10, color: pal.mid }}>Air Temperature</div>
+          <div className="mono-label" style={{ fontSize: 10, color: pal.mid }}>
+            Air Temperature
+          </div>
           <div style={{ fontFamily: 'var(--font-mono)', fontSize: 24, fontWeight: 700, color: '#f5a524' }}>
             {current.air_temp_c != null ? `${current.air_temp_c} °C` : '— °C'}
           </div>
           <div style={{ fontSize: 11.5, color: pal.mid, marginTop: 4 }}>
-            Watch {thresholds.air_temp_c.watch}°C · Warning {thresholds.air_temp_c.warning}°C · Critical {thresholds.air_temp_c.critical}°C
+            Watch {thresholds.air_temp_c.watch}°C · Warning {thresholds.air_temp_c.warning}°C · Critical{' '}
+            {thresholds.air_temp_c.critical}°C
           </div>
         </div>
 
         <div style={{ ...cardStyle, padding: 16 }}>
-          <div className="mono-label" style={{ fontSize: 10, color: pal.mid }}>Precipitation</div>
+          <div className="mono-label" style={{ fontSize: 10, color: pal.mid }}>
+            Precipitation
+          </div>
           <div style={{ fontFamily: 'var(--font-mono)', fontSize: 24, fontWeight: 700, color: '#5eead4' }}>
             {current.precipitation_mm != null ? `${current.precipitation_mm} mm` : '— mm'}
           </div>
           <div style={{ fontSize: 11.5, color: pal.mid, marginTop: 4 }}>
-            Watch {thresholds.precipitation_mm.watch}mm · Warning {thresholds.precipitation_mm.warning}mm · Critical {thresholds.precipitation_mm.critical}mm
+            Watch {thresholds.precipitation_mm.watch}mm · Warning {thresholds.precipitation_mm.warning}mm · Critical{' '}
+            {thresholds.precipitation_mm.critical}mm
           </div>
         </div>
 
         <div style={{ ...cardStyle, padding: 16 }}>
-          <div className="mono-label" style={{ fontSize: 10, color: pal.mid }}>Alert Threshold Bands</div>
+          <div className="mono-label" style={{ fontSize: 10, color: pal.mid }}>
+            Alert Threshold Bands
+          </div>
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 8 }}>
-            <span style={{ padding: '3px 8px', borderRadius: 6, background: 'rgba(56,189,248,0.16)', color: '#38bdf8', fontSize: 11.5, fontWeight: 700 }}>Watch</span>
-            <span style={{ padding: '3px 8px', borderRadius: 6, background: 'rgba(245,165,36,0.16)', color: '#f5a524', fontSize: 11.5, fontWeight: 700 }}>Warning</span>
-            <span style={{ padding: '3px 8px', borderRadius: 6, background: 'rgba(240,67,58,0.16)', color: '#f0433a', fontSize: 11.5, fontWeight: 700 }}>Critical</span>
+            <span style={{ padding: '3px 8px', borderRadius: 6, background: 'rgba(56,189,248,0.16)', color: '#38bdf8', fontSize: 11.5, fontWeight: 700 }}>
+              Watch
+            </span>
+            <span style={{ padding: '3px 8px', borderRadius: 6, background: 'rgba(245,165,36,0.16)', color: '#f5a524', fontSize: 11.5, fontWeight: 700 }}>
+              Warning
+            </span>
+            <span style={{ padding: '3px 8px', borderRadius: 6, background: 'rgba(240,67,58,0.16)', color: '#f0433a', fontSize: 11.5, fontWeight: 700 }}>
+              Critical
+            </span>
           </div>
         </div>
       </div>
 
-      {/* 3 Separate Live Hydro-Met Recharts Charts with Alert Threshold Bands */}
+      {/* 3 Separate Hydro-Met Recharts Charts with Alert Threshold Bands */}
       <div className="grid-3">
-        {/* Chart 1: Water Level (m) */}
         <div style={{ ...cardStyle, padding: 18 }}>
           <div style={eyebrow}>Manning Stage-Discharge</div>
           <h4 style={{ ...sectionTitle, fontSize: 15.5, marginBottom: 10 }}>Water Level (m)</h4>
@@ -461,7 +429,11 @@ export default function TelemetryView({
             <AreaChart data={series} margin={{ top: 10, right: 12, left: 0, bottom: 0 }}>
               <CartesianGrid strokeDasharray="3 3" stroke={pal.border} />
               <XAxis dataKey="date" tick={{ fill: pal.mid, fontSize: 10.5 }} tickFormatter={(d) => String(d).slice(5)} />
-              <YAxis tick={{ fill: pal.mid, fontSize: 11 }} unit=" m" domain={[0, (max) => Math.max(Number(max || 0) + 0.5, thresholds.water_level_m.critical + 0.5)]} />
+              <YAxis
+                tick={{ fill: pal.mid, fontSize: 11 }}
+                unit=" m"
+                domain={[0, (max) => Math.max(Number(max || 0) + 0.5, thresholds.water_level_m.critical + 0.5)]}
+              />
               <Tooltip contentStyle={chartTooltipStyle} formatter={(v) => [`${v} m`, 'Water Level']} />
               <ReferenceArea y1={thresholds.water_level_m.watch} y2={thresholds.water_level_m.warning} fill="#38bdf8" fillOpacity={0.08} />
               <ReferenceArea y1={thresholds.water_level_m.warning} y2={thresholds.water_level_m.critical} fill="#f5a524" fillOpacity={0.1} />
@@ -474,7 +446,6 @@ export default function TelemetryView({
           </ResponsiveContainer>
         </div>
 
-        {/* Chart 2: Air Temperature (°C) */}
         <div style={{ ...cardStyle, padding: 18 }}>
           <div style={eyebrow}>Thermal Melt Stress</div>
           <h4 style={{ ...sectionTitle, fontSize: 15.5, marginBottom: 10 }}>Air Temperature (°C)</h4>
@@ -482,7 +453,11 @@ export default function TelemetryView({
             <LineChart data={series} margin={{ top: 10, right: 12, left: 0, bottom: 0 }}>
               <CartesianGrid strokeDasharray="3 3" stroke={pal.border} />
               <XAxis dataKey="date" tick={{ fill: pal.mid, fontSize: 10.5 }} tickFormatter={(d) => String(d).slice(5)} />
-              <YAxis tick={{ fill: pal.mid, fontSize: 11 }} unit="°C" domain={['auto', (max) => Math.max(Number(max || 0) + 2, thresholds.air_temp_c.critical + 2)]} />
+              <YAxis
+                tick={{ fill: pal.mid, fontSize: 11 }}
+                unit="°C"
+                domain={['auto', (max) => Math.max(Number(max || 0) + 2, thresholds.air_temp_c.critical + 2)]}
+              />
               <Tooltip contentStyle={chartTooltipStyle} formatter={(v) => [`${v} °C`, 'Air Temp']} />
               <ReferenceArea y1={thresholds.air_temp_c.watch} y2={thresholds.air_temp_c.warning} fill="#38bdf8" fillOpacity={0.07} />
               <ReferenceArea y1={thresholds.air_temp_c.warning} y2={thresholds.air_temp_c.critical} fill="#f5a524" fillOpacity={0.1} />
@@ -494,7 +469,6 @@ export default function TelemetryView({
           </ResponsiveContainer>
         </div>
 
-        {/* Chart 3: Precipitation (mm) */}
         <div style={{ ...cardStyle, padding: 18 }}>
           <div style={eyebrow}>Catchment Rainfall / Snowmelt</div>
           <h4 style={{ ...sectionTitle, fontSize: 15.5, marginBottom: 10 }}>Precipitation (mm)</h4>
@@ -502,7 +476,11 @@ export default function TelemetryView({
             <BarChart data={series} margin={{ top: 10, right: 12, left: 0, bottom: 0 }}>
               <CartesianGrid strokeDasharray="3 3" stroke={pal.border} />
               <XAxis dataKey="date" tick={{ fill: pal.mid, fontSize: 10.5 }} tickFormatter={(d) => String(d).slice(5)} />
-              <YAxis tick={{ fill: pal.mid, fontSize: 11 }} unit=" mm" domain={[0, (max) => Math.max(Number(max || 0) + 5, thresholds.precipitation_mm.critical + 5)]} />
+              <YAxis
+                tick={{ fill: pal.mid, fontSize: 11 }}
+                unit=" mm"
+                domain={[0, (max) => Math.max(Number(max || 0) + 5, thresholds.precipitation_mm.critical + 5)]}
+              />
               <Tooltip contentStyle={chartTooltipStyle} formatter={(v) => [`${v} mm`, 'Precipitation']} />
               <ReferenceArea y1={thresholds.precipitation_mm.watch} y2={thresholds.precipitation_mm.warning} fill="#38bdf8" fillOpacity={0.07} />
               <ReferenceArea y1={thresholds.precipitation_mm.warning} y2={thresholds.precipitation_mm.critical} fill="#f5a524" fillOpacity={0.1} />
@@ -520,7 +498,7 @@ export default function TelemetryView({
         <div style={{ ...cardStyle, padding: 20 }}>
           <div style={eyebrow}>3-Pillar Physical Trigger Feeds</div>
           <h3 style={{ ...sectionTitle, fontSize: 16, marginBottom: 12 }}>
-            Thermal Melt · GloFAS Discharge · USGS Seismic ({triggersData.lake_name})
+            Thermal Melt · GloFAS Discharge · USGS Seismic ({triggersData?.lake_name || selectedLake?.name || 'Glacial Lake'})
           </h3>
           <div className="grid-3">
             {(() => {
@@ -555,7 +533,9 @@ export default function TelemetryView({
               ];
             })().map((p) => (
               <div key={p.title} style={{ padding: 14, borderRadius: 12, background: pal.panelAlt, border: `1px solid ${pal.border}` }}>
-                <div className="mono-label" style={{ fontSize: 10, color: p.color, marginBottom: 4 }}>{p.title}</div>
+                <div className="mono-label" style={{ fontSize: 10, color: p.color, marginBottom: 4 }}>
+                  {p.title}
+                </div>
                 <div style={{ fontFamily: 'var(--font-mono)', fontSize: 20, fontWeight: 700, color: pal.hi }}>
                   Score: {p.data?.score ?? '—'} / 100
                 </div>
@@ -566,7 +546,7 @@ export default function TelemetryView({
         </div>
       )}
 
-      {/* Early Warning Priority Board (folded from Flood Monitoring) */}
+      {/* Early Warning Priority Board */}
       <div style={{ ...cardStyle, padding: 22 }}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 16, flexWrap: 'wrap', marginBottom: 16 }}>
           <div style={{ flex: '1 1 280px', minWidth: 0 }}>
@@ -629,7 +609,9 @@ export default function TelemetryView({
                 cursor: 'pointer',
               }}
             >
-              <div className="mono-label" style={{ fontSize: 10, color: pal.mid }}>{lvl}</div>
+              <div className="mono-label" style={{ fontSize: 10, color: pal.mid }}>
+                {lvl}
+              </div>
               <div style={{ fontFamily: 'var(--font-mono)', fontSize: 24, fontWeight: 700, color: LEVEL_COLOR[lvl] }}>
                 {counts[lvl] ?? 0}
               </div>
@@ -644,7 +626,9 @@ export default function TelemetryView({
                 <thead>
                   <tr style={{ background: pal.panelAlt }}>
                     {['#', 'Lake', 'Score', 'Level', 'Flood Pred.', 'Temp'].map((h) => (
-                      <th key={h} className="mono-label" style={{ padding: '10px', fontSize: 10, color: pal.mid, textAlign: 'left' }}>{h}</th>
+                      <th key={h} className="mono-label" style={{ padding: '10px', fontSize: 10, color: pal.mid, textAlign: 'left' }}>
+                        {h}
+                      </th>
                     ))}
                   </tr>
                 </thead>
@@ -663,9 +647,13 @@ export default function TelemetryView({
                           background: selectedEw?.lake_id === row.lake_id ? 'rgba(56,189,248,0.1)' : 'transparent',
                         }}
                       >
-                        <td style={{ padding: '10px', fontFamily: 'var(--font-mono)', color: pal.mid }}>{String(i + 1).padStart(2, '0')}</td>
+                        <td style={{ padding: '10px', fontFamily: 'var(--font-mono)', color: pal.mid }}>
+                          {String(i + 1).padStart(2, '0')}
+                        </td>
                         <td style={{ padding: '10px', fontWeight: 700, color: pal.hi }}>{row.name}</td>
-                        <td style={{ padding: '10px', fontFamily: 'var(--font-mono)', fontWeight: 700, color }}>{row.early_warning?.score ?? '—'}</td>
+                        <td style={{ padding: '10px', fontFamily: 'var(--font-mono)', fontWeight: 700, color }}>
+                          {row.early_warning?.score ?? '—'}
+                        </td>
                         <td style={{ padding: '10px', color, fontWeight: 700 }}>{level}</td>
                         <td style={{ padding: '10px', color: PRED_COLOR[pl] || pal.mid, fontWeight: 700 }}>{pl}</td>
                         <td style={{ padding: '10px', fontFamily: 'var(--font-mono)', color: pal.mid }}>
@@ -689,7 +677,7 @@ export default function TelemetryView({
                 {selectedEw.basin?.id && (
                   <button
                     type="button"
-                    onClick={() => loadBasinsCatalogue(selectedEw.basin.id)}
+                    onClick={() => onViewBasin?.(selectedEw.basin.id)}
                     className="btn-3d"
                     style={{
                       width: '100%',
@@ -703,118 +691,9 @@ export default function TelemetryView({
                       cursor: 'pointer',
                     }}
                   >
-                    View GLOF Basin
+                    View GLOF Basin →
                   </button>
                 )}
-              </div>
-            )}
-          </div>
-        )}
-      </div>
-
-      {/* GLOF Basins & Domino Cascade Section */}
-      <div style={{ ...cardStyle, padding: 22 }}>
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 16, flexWrap: 'wrap', marginBottom: 16 }}>
-          <div>
-            <div style={eyebrow}>Drainage Corridors &amp; Domino Cascade</div>
-            <h3 style={sectionTitle}>GLOF Basins &amp; Cascade Tier Matrix</h3>
-          </div>
-          <button
-            type="button"
-            disabled={basinsLoading}
-            onClick={() => loadBasinsCatalogue()}
-            className="btn-3d"
-            style={{
-              padding: '10px 16px',
-              borderRadius: 10,
-              border: 'none',
-              background: basinsLoading ? '#94a3b8' : 'linear-gradient(135deg,#5eead4,#38bdf8)',
-              color: '#06131a',
-              fontWeight: 800,
-              fontSize: 13,
-              cursor: 'pointer',
-            }}
-          >
-            {basinsLoading ? 'Loading basins…' : basinsData ? 'Refresh Basins' : 'Load GLOF Basins'}
-          </button>
-        </div>
-
-        {/* Domino Cascade Cards */}
-        {cascadeBasins.length > 0 && (
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 12, marginBottom: 18 }}>
-            {cascadeBasins.map((b) => {
-              const tierColor = CASCADE_COLOR[b.cascade_tier] || pal.signal;
-              return (
-                <div
-                  key={b.basin_id}
-                  style={{
-                    padding: 14,
-                    borderRadius: 12,
-                    background: pal.panelAlt,
-                    border: `1px solid ${pal.border}`,
-                    borderLeft: `4px solid ${tierColor}`,
-                  }}
-                >
-                  <div style={{ fontWeight: 700, color: pal.hi, fontSize: 14 }}>{b.basin_name}</div>
-                  <div style={{ fontFamily: 'var(--font-mono)', fontSize: 12.5, color: tierColor, fontWeight: 700, marginTop: 4 }}>
-                    Domino: {b.domino_risk_score} · Cascade Tier: {b.cascade_tier}
-                  </div>
-                  <div style={{ fontSize: 12, color: pal.mid, marginTop: 4 }}>
-                    {b.lake_count} lakes ({b.high_risk_count} High) · {(Number(b.total_volume_m3 || 0) / 1e6).toFixed(1)} M m³
-                  </div>
-                  {b.chokepoints?.length > 0 && (
-                    <div style={{ fontSize: 11.5, color: pal.lo, marginTop: 4 }}>
-                      Chokepoints: {b.chokepoints.join(', ')}
-                    </div>
-                  )}
-                </div>
-              );
-            })}
-          </div>
-        )}
-
-        {/* Full Basin Dossier when loaded */}
-        {selectedBasin && (
-          <div style={{ padding: 18, borderRadius: 14, background: pal.panelAlt, border: `1px solid ${pal.border}` }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10, marginBottom: 10 }}>
-              <div>
-                <div style={eyebrow}>Basin Dossier</div>
-                <h4 style={{ margin: 0, fontSize: 16.5, color: pal.hi }}>{selectedBasin.name}</h4>
-                <div style={{ fontSize: 12.5, color: pal.mid }}>{selectedBasin.river}</div>
-              </div>
-              <select
-                aria-label="Select GLOF basin"
-                value={selectedBasin.id}
-                onChange={(e) => setSelectedBasinId(e.target.value)}
-                style={{ padding: '7px 10px', borderRadius: 8, border: `1px solid ${pal.border}`, background: pal.panel, color: pal.hi }}
-              >
-                {basinsList.map((b) => (
-                  <option key={b.id} value={b.id}>{b.name}</option>
-                ))}
-              </select>
-            </div>
-            <p style={{ margin: '0 0 12px', fontSize: 13, color: pal.mid, lineHeight: 1.5 }}>{selectedBasin.cascade_notes}</p>
-            {selectedBasin.at_risk_settlements?.length > 0 && (
-              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginBottom: 10 }}>
-                {selectedBasin.at_risk_settlements.map((s) => (
-                  <span key={s} style={{ padding: '3px 9px', borderRadius: 999, background: 'rgba(240,67,58,0.12)', color: '#f0433a', fontSize: 11.5, fontWeight: 600 }}>
-                    {s}
-                  </span>
-                ))}
-              </div>
-            )}
-            {geeReady && (basinThumbs.ndwi || basinThumbs.rgb || basinThumbs.sar || basinThumbLoading) && (
-              <div className="grid-3" style={{ marginTop: 12 }}>
-                {[
-                  { label: 'NDWI', src: basinThumbs.ndwi },
-                  { label: 'RGB', src: basinThumbs.rgb },
-                  { label: 'SAR', src: basinThumbs.sar },
-                ].map((im) => (
-                  <div key={im.label} style={{ padding: 10, borderRadius: 10, background: pal.panel, border: `1px solid ${pal.border}` }}>
-                    <div style={{ fontSize: 12, fontWeight: 700, color: pal.hi, marginBottom: 6 }}>{im.label}</div>
-                    {im.src ? <img src={im.src} alt={im.label} style={{ width: '100%', borderRadius: 8 }} /> : <div style={{ color: pal.mid, fontSize: 12 }}>Loading…</div>}
-                  </div>
-                ))}
               </div>
             )}
           </div>

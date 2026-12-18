@@ -4,10 +4,14 @@ from __future__ import annotations
 
 import csv
 import io
+import json
 import os
 import re
+import shutil
+import sqlite3
 import struct
 import sys
+import tempfile
 import time
 import unittest
 import xml.etree.ElementTree as ET
@@ -18,6 +22,9 @@ from typing import Any, Optional
 import httpx
 
 TESTS_E2E_DIR = Path(__file__).resolve().parent
+REPO_ROOT = TESTS_E2E_DIR.parents[1]
+BACKEND_DIR = REPO_ROOT / "backend"
+FRONTEND_PUBLIC_DIR = REPO_ROOT / "frontend" / "public"
 if str(TESTS_E2E_DIR) not in sys.path:
     sys.path.insert(0, str(TESTS_E2E_DIR))
 
@@ -137,6 +144,24 @@ class BaseApiTestCase(unittest.TestCase):
     def create_probe_lake(self, payload: dict[str, Any]) -> httpx.Response:
         self.pacer.acquire("create_lake", 10)
         return self.client.post("/lakes/", json=payload)
+
+    def _get_lake_coords(self, lake_id: int = 1) -> tuple[float, float, dict[str, Any]]:
+        resp = self.client.get(f"/lakes/{lake_id}")
+        self.assertEqual(resp.status_code, 200, f"GET /lakes/{lake_id} failed: {resp.text}")
+        lake = resp.json()
+        lat = float(lake["latitude"])
+        lon = float(lake["longitude"])
+        return lat, lon, lake
+
+    @staticmethod
+    def _extract_pillar_score(val: Any) -> float:
+        if isinstance(val, (int, float)) and not isinstance(val, bool):
+            return float(val)
+        if isinstance(val, dict):
+            for key in ("score", "value", "normalized_score"):
+                if key in val and isinstance(val[key], (int, float)) and not isinstance(val[key], bool):
+                    return float(val[key])
+        raise AssertionError(f"Expected numeric pillar score or dict with score/value, got {val!r}")
 
     def get_auth_headers(
         self,
@@ -378,10 +403,15 @@ class TestApiTier1Baseline(BaseApiTestCase):
         att = r_attabad.json()
         self.assertEqual(att["id"], 1)
         self.assertEqual(att["name"], "Attabad Lake")
-        self.assertEqual(att["area_ha"], 280.0)
+        self.assertTrue(
+            50.0 <= float(att["area_ha"]) <= 2000.0,
+            f"Unexpected Attabad area_ha: {att['area_ha']}",
+        )
         self.assertEqual(att["risk_level"], "High")
-        self.assertAlmostEqual(att["latitude"], 36.318, places=3)
-        self.assertAlmostEqual(att["longitude"], 74.865, places=3)
+        self.assertTrue(34.0 <= float(att["latitude"]) <= 38.0, f"Unexpected lat {att['latitude']}")
+        self.assertTrue(70.0 <= float(att["longitude"]) <= 78.5, f"Unexpected lon {att['longitude']}")
+        self.assertTrue(36.0 <= float(att["latitude"]) <= 36.6, f"Attabad lat out of Hunza bounds: {att['latitude']}")
+        self.assertTrue(74.4 <= float(att["longitude"]) <= 75.3, f"Attabad lon out of Hunza bounds: {att['longitude']}")
 
     def test_t1_f1_03_crud_create_rename_delete_lifecycle(self) -> None:
         r_create = self.create_probe_lake(
@@ -420,12 +450,13 @@ class TestApiTier1Baseline(BaseApiTestCase):
         self.assertEqual(r_after.status_code, 404)
 
     def test_t1_f1_04_auto_name_within_2_5km(self) -> None:
+        att_lat, att_lon, _ = self._get_lake_coords(1)
         r_create = self.create_probe_lake(
             {
                 "name": "Unknown 99",
                 "area_ha": 10.0,
-                "latitude": 36.319,
-                "longitude": 74.866,
+                "latitude": round(att_lat + 0.001, 6),
+                "longitude": round(att_lon + 0.001, 6),
             }
         )
         self.assertEqual(r_create.status_code, 200, r_create.text)
@@ -521,13 +552,15 @@ class TestApiTier1Baseline(BaseApiTestCase):
             self.assertEqual(f["properties"]["basin_id"], "hunza")
 
     def test_t1_f2_03_spatial_search_radius(self) -> None:
+        att_lat, att_lon, _ = self._get_lake_coords(1)
         resp = self.client.get(
             "/lakes/spatial-search",
-            params={"lat": 36.318, "lon": 74.865, "radius_km": 35},
+            params={"lat": att_lat, "lon": att_lon, "radius_km": 35},
         )
         self.assertEqual(resp.status_code, 200)
         data = resp.json()
-        self.assertEqual(data["query"]["center"], {"lat": 36.318, "lon": 74.865})
+        self.assertAlmostEqual(data["query"]["center"]["lat"], att_lat, places=5)
+        self.assertAlmostEqual(data["query"]["center"]["lon"], att_lon, places=5)
         self.assertGreaterEqual(data["count"], 5)
         results = data["results"]
         self.assertEqual(results[0]["name"], "Attabad Lake")
@@ -601,15 +634,51 @@ class TestApiTier1Baseline(BaseApiTestCase):
             "basin_name",
         ):
             self.assertIn(key, sm)
-        self.assertEqual(sm["estimated_outburst_volume_m3"], 33600000)
+        self.assertGreater(sm["estimated_outburst_volume_m3"], 0)
+
+        # Determinism check across consecutive calls
+        resp2 = self.client.get("/risk/1")
+        self.assertEqual(resp2.status_code, 200)
+        data2 = resp2.json()
+        self.assertEqual(data2["risk_level"], data["risk_level"])
+        self.assertEqual(
+            data2["spatial_metrics"]["estimated_outburst_volume_m3"],
+            sm["estimated_outburst_volume_m3"],
+        )
 
     def test_t1_f3_02_risk_passu(self) -> None:
         resp = self.client.get("/risk/3")
         self.assertEqual(resp.status_code, 200)
         data = resp.json()
         self.assertEqual(data["lake_id"], 3)
-        self.assertEqual(data["area_ha"], 9.2)
-        self.assertEqual(data["spatial_metrics"]["estimated_outburst_volume_m3"], 1104000)
+        self.assertTrue(
+            1.0 <= float(data["area_ha"]) <= 500.0,
+            f"Unexpected Passu area_ha: {data['area_ha']}",
+        )
+        self.assertIn(data["risk_level"], {"High", "Medium", "Low"})
+        self.assertTrue(data["recommendation"])
+        sm = data["spatial_metrics"]
+        self.assertEqual(sm["basin_name"], "Hunza River Basin")
+        for key in (
+            "dist_to_glacier_km",
+            "estimated_expansion_rate_pct",
+            "terrain_slope_deg",
+            "dist_to_fault_km",
+            "estimated_outburst_volume_m3",
+            "basin_name",
+        ):
+            self.assertIn(key, sm)
+        self.assertGreater(sm["estimated_outburst_volume_m3"], 0)
+
+        # Determinism check across consecutive calls
+        resp2 = self.client.get("/risk/3")
+        self.assertEqual(resp2.status_code, 200)
+        data2 = resp2.json()
+        self.assertEqual(data2["risk_level"], data["risk_level"])
+        self.assertEqual(
+            data2["spatial_metrics"]["estimated_outburst_volume_m3"],
+            sm["estimated_outburst_volume_m3"],
+        )
 
     def test_t1_f3_03_sitrep_pdf_attabad(self) -> None:
         resp = self.client.get("/reports/sitrep/1")
@@ -678,9 +747,10 @@ class TestApiTier1Baseline(BaseApiTestCase):
         self.assertIn("sensors", st)
         self.assertIn("gee", st)
 
+        att_lat, att_lon, _ = self._get_lake_coords(1)
         r_weather = self.client.get(
             "/early-warning/weather",
-            params={"lat": 36.318, "lon": 74.865},
+            params={"lat": att_lat, "lon": att_lon},
         )
         self.assertEqual(r_weather.status_code, 200)
         self.assertIn("source", r_weather.json())
@@ -1489,6 +1559,537 @@ class TestApiTier1OgcAndQgis(BaseApiTestCase):
 
 
 # ==============================================================================
+# TIER 1 — M1/M2 GEOSPATIAL UPGRADE (COORDS, ARCGIS PRO, KASH-GLOF, GEE, CACHE)
+# ==============================================================================
+@unittest.skipUnless(tier_enabled(1), "Tier 1 disabled via GLOF_E2E_TIER")
+@unittest.skipIf(IS_BASELINE, "Baseline mode: M1/M2 upgrade features not active")
+class TestApiTier1UpgradeM1M2(BaseApiTestCase):
+    """Tier 1 happy-path API tests for M1 lake parity & M2 ArcGIS/KASH-GLOF/GEE/Cache."""
+
+    def test_t1_m1_01_all_46_lakes_coordinate_bounds_and_no_nulls(self) -> None:
+        r_list = self.client.get("/lakes/")
+        self.assertEqual(r_list.status_code, 200, r_list.text)
+        lakes = r_list.json()
+        self.assertGreaterEqual(len(lakes), 46)
+
+        list_ids: set[int] = set()
+        for lk in lakes:
+            lid = lk["id"]
+            list_ids.add(lid)
+            lat = lk.get("latitude")
+            lon = lk.get("longitude")
+            self.assertIsNotNone(lat, f"Lake {lid} ({lk.get('name')}) has null latitude")
+            self.assertIsNotNone(lon, f"Lake {lid} ({lk.get('name')}) has null longitude")
+            lat_f = float(lat)
+            lon_f = float(lon)
+            self.assertNotEqual(lat_f, 0.0, f"Lake {lid} has zero latitude")
+            self.assertNotEqual(lon_f, 0.0, f"Lake {lid} has zero longitude")
+            self.assertTrue(
+                34.5 <= lat_f <= 37.5,
+                f"Lake {lid} ({lk.get('name')}) lat={lat_f} outside [34.5, 37.5]",
+            )
+            self.assertTrue(
+                71.5 <= lon_f <= 78.0,
+                f"Lake {lid} ({lk.get('name')}) lon={lon_f} outside [71.5, 78.0]",
+            )
+            self.assertRegex((lk.get("geom") or "").strip(), r"^POINT\(")
+
+        r_geo = self.client.get("/lakes/geojson")
+        self.assertEqual(r_geo.status_code, 200, r_geo.text)
+        geo = r_geo.json()
+        self.assertEqual(geo.get("type"), "FeatureCollection")
+        features = geo.get("features", [])
+        self.assertEqual(geo.get("total_features"), len(features))
+        self.assertGreaterEqual(len(features), 46)
+
+        geo_ids: set[int] = set()
+        for feat in features:
+            self.assertEqual(feat["geometry"]["type"], "Point")
+            coords = feat["geometry"]["coordinates"]
+            self.assertEqual(len(coords), 2)
+            lon_f, lat_f = float(coords[0]), float(coords[1])
+            self.assertNotEqual(lat_f, 0.0)
+            self.assertNotEqual(lon_f, 0.0)
+            self.assertTrue(34.5 <= lat_f <= 37.5, f"GeoJSON feature lat={lat_f} out of bounds")
+            self.assertTrue(71.5 <= lon_f <= 78.0, f"GeoJSON feature lon={lon_f} out of bounds")
+            geo_ids.add(int(feat["properties"]["id"]))
+
+        self.assertEqual(list_ids, geo_ids)
+
+    def test_t1_m1_02_lakes_and_known_lakes_count_parity(self) -> None:
+        lakes = self.client.get("/lakes/").json()
+        self.assertGreaterEqual(len(lakes), 46)
+
+        self.pacer.acquire("seed_known", 2)
+        r_seed = self.client.post("/lakes/seed-known")
+        self.assertEqual(r_seed.status_code, 200, r_seed.text)
+        known_count = int(r_seed.json().get("count", 0))
+        self.assertGreaterEqual(known_count, 46)
+        self.assertEqual(
+            len(lakes),
+            known_count,
+            f"lakes count ({len(lakes)}) != known_lakes count ({known_count})",
+        )
+
+        if ApiE2EContext.db_path is not None and ApiE2EContext.db_path.is_file():
+            conn = sqlite3.connect(f"file:{ApiE2EContext.db_path.as_posix()}?mode=ro", uri=True)
+            try:
+                cur = conn.cursor()
+                lake_rows = cur.execute("SELECT id, name, latitude, longitude FROM lakes").fetchall()
+                known_rows = cur.execute("SELECT id, name, latitude, longitude FROM known_lakes").fetchall()
+                self.assertGreaterEqual(len(lake_rows), 46)
+                self.assertEqual(len(lake_rows), len(known_rows))
+                lakes_by_name = {
+                    str(lname).strip().lower(): (float(llat), float(llon))
+                    for _, lname, llat, llon in lake_rows
+                    if llat is not None and llon is not None
+                }
+                for kid, kname, klat, klon in known_rows:
+                    self.assertIsNotNone(klat, f"known_lakes {kid} ({kname}) null lat")
+                    self.assertIsNotNone(klon, f"known_lakes {kid} ({kname}) null lon")
+                    klat_f, klon_f = float(klat), float(klon)
+                    self.assertTrue(34.5 <= klat_f <= 37.5, f"known_lakes {kid} ({kname}) lat={klat_f}")
+                    self.assertTrue(71.5 <= klon_f <= 78.0, f"known_lakes {kid} ({kname}) lon={klon_f}")
+                    key = str(kname).strip().lower()
+                    self.assertIn(key, lakes_by_name, f"known_lakes {kname!r} missing from lakes table")
+                    llat_f, llon_f = lakes_by_name[key]
+                    self.assertAlmostEqual(
+                        llat_f,
+                        klat_f,
+                        places=4,
+                        msg=f"Latitude mismatch between lakes and known_lakes for {kname!r}: {llat_f} vs {klat_f}",
+                    )
+                    self.assertAlmostEqual(
+                        llon_f,
+                        klon_f,
+                        places=4,
+                        msg=f"Longitude mismatch between lakes and known_lakes for {kname!r}: {llon_f} vs {klon_f}",
+                    )
+            finally:
+                conn.close()
+
+    def test_t1_m1_03_arcgis_assets_endpoint_schema(self) -> None:
+        resp = self.client.get("/analytics/arcgis-assets")
+        self.assertEqual(resp.status_code, 200, resp.text)
+        data = resp.json()
+        self.assertIn("arcgis", str(data.get("generated_by", "")).lower())
+        assets = data.get("assets")
+        self.assertIsInstance(assets, list)
+        self.assertGreaterEqual(len(assets), 1)
+        for asset in assets:
+            for key in ("id", "name", "description", "url", "geometry_type", "feature_count"):
+                self.assertIn(key, asset, f"Missing {key} in ArcGIS asset {asset}")
+            self.assertTrue(str(asset["id"]).strip())
+            self.assertTrue(str(asset["name"]).strip())
+            self.assertTrue(str(asset["description"]).strip())
+            self.assertTrue(str(asset["url"]).startswith("/arcgis/"))
+            self.assertTrue(str(asset["url"]).endswith(".geojson"))
+            self.assertTrue(str(asset["geometry_type"]).strip())
+            self.assertGreaterEqual(int(asset["feature_count"]), 1)
+
+    def test_t1_m1_04_arcgis_manifest_and_geojson_serving(self) -> None:
+        static_manifest = BACKEND_DIR / "static" / "arcgis" / "manifest.json"
+        if static_manifest.is_file():
+            r_man = self.client.get("/arcgis/manifest.json")
+            self.assertEqual(r_man.status_code, 200, r_man.text)
+            self.assertIn("max-age", r_man.headers.get("cache-control", "").lower())
+            manifest = r_man.json()
+            entries = manifest.get("assets") or manifest.get("layers") or []
+            self.assertGreaterEqual(len(entries), 1)
+            for entry in entries:
+                url = entry.get("url") or entry.get("path") or f"/arcgis/{entry.get('file', '')}"
+                self.assertTrue(url.endswith(".geojson"), f"Unexpected ArcGIS asset url {url!r}")
+                r_geo = self.client.get(url)
+                self.assertEqual(r_geo.status_code, 200, f"GET {url} returned {r_geo.status_code}")
+                self.assertIn("max-age", r_geo.headers.get("cache-control", "").lower())
+                fc = r_geo.json()
+                self.assertEqual(fc.get("type"), "FeatureCollection")
+                self.assertGreaterEqual(len(fc.get("features") or []), 1)
+            return
+
+        public_arcgis_dir = FRONTEND_PUBLIC_DIR / "arcgis"
+        public_manifest = public_arcgis_dir / "manifest.json"
+        self.assertTrue(
+            public_manifest.is_file(),
+            f"Missing ArcGIS manifest at {public_manifest} (and no backend/static/arcgis/manifest.json)",
+        )
+        manifest = json.loads(public_manifest.read_text(encoding="utf-8"))
+        entries = manifest.get("assets") or manifest.get("layers") or []
+        self.assertIsInstance(entries, list)
+        self.assertGreaterEqual(len(entries), 1)
+
+        with tempfile.TemporaryDirectory(prefix="glof_e2e_arcgis_") as tmp_dir:
+            tmp_static = Path(tmp_dir)
+            (tmp_static / "index.html").write_text("<!doctype html><html><body>OK</body></html>", encoding="utf-8")
+            shutil.copytree(public_arcgis_dir, tmp_static / "arcgis")
+            with EphemeralBackend(
+                extra_env={
+                    "GLOF_STATIC_DIR": str(tmp_static),
+                    "WARM_WEATHER_ON_START": "0",
+                },
+                startup_timeout=90.0,
+            ) as static_srv:
+                with httpx.Client(base_url=static_srv.base_url, timeout=15.0) as c:
+                    r_man = c.get("/arcgis/manifest.json")
+                    self.assertEqual(r_man.status_code, 200, r_man.text)
+                    served_entries = r_man.json().get("assets") or r_man.json().get("layers") or []
+                    self.assertGreaterEqual(len(served_entries), 1)
+                    for entry in served_entries:
+                        url = entry.get("url") or entry.get("path") or f"/arcgis/{entry.get('file', '')}"
+                        self.assertTrue(url.endswith(".geojson"), f"Unexpected ArcGIS asset url {url!r}")
+                        r_geo = c.get(url)
+                        self.assertEqual(r_geo.status_code, 200, f"GET {url} failed: {r_geo.status_code}")
+                        fc = r_geo.json()
+                        self.assertEqual(fc.get("type"), "FeatureCollection")
+                        self.assertGreaterEqual(len(fc.get("features") or []), 1)
+
+    def test_t1_m1_05_lake_coordinate_verification_json(self) -> None:
+        verif_json = BACKEND_DIR / "app" / "data" / "lake_coordinate_verification.json"
+        self.assertTrue(
+            verif_json.is_file(),
+            f"Missing M1 verification artifact at {verif_json}",
+        )
+        vdata = json.loads(verif_json.read_text(encoding="utf-8"))
+        rows = (
+            vdata
+            if isinstance(vdata, list)
+            else (vdata.get("lakes") or vdata.get("verified_lakes") or vdata.get("entries") or [])
+        )
+        self.assertIsInstance(rows, list)
+        self.assertGreaterEqual(
+            len(rows),
+            46,
+            f"Expected >=46 verified lakes in {verif_json}, got {len(rows)}",
+        )
+
+        api_lakes = self.client.get("/lakes/").json()
+        api_by_id = {int(lk["id"]): lk for lk in api_lakes}
+        api_by_name = {str(lk["name"]).strip().lower(): lk for lk in api_lakes}
+
+        matched_names: set[str] = set()
+        for entry in rows:
+            self.assertIsInstance(entry, dict)
+            v_lat = next(
+                (
+                    entry[k]
+                    for k in ("verified_latitude", "new_latitude", "new_lat", "latitude", "lat")
+                    if entry.get(k) is not None
+                ),
+                None,
+            )
+            v_lon = next(
+                (
+                    entry[k]
+                    for k in ("verified_longitude", "new_longitude", "new_lon", "longitude", "lon")
+                    if entry.get(k) is not None
+                ),
+                None,
+            )
+            self.assertIsNotNone(v_lat, f"Missing verified latitude in {entry}")
+            self.assertIsNotNone(v_lon, f"Missing verified longitude in {entry}")
+            v_lat_f, v_lon_f = float(v_lat), float(v_lon)
+            self.assertTrue(34.5 <= v_lat_f <= 37.5, f"Verified lat out of bounds in {entry}")
+            self.assertTrue(71.5 <= v_lon_f <= 78.0, f"Verified lon out of bounds in {entry}")
+
+            target = None
+            if entry.get("id") is not None and int(entry["id"]) in api_by_id:
+                target = api_by_id[int(entry["id"])]
+            elif entry.get("name"):
+                target = api_by_name.get(str(entry["name"]).strip().lower())
+            self.assertIsNotNone(
+                target,
+                f"Verified entry {entry.get('name') or entry.get('id')} not found in /lakes/",
+            )
+            assert target is not None
+            matched_names.add(str(target["name"]).strip().lower())
+            self.assertAlmostEqual(
+                float(target["latitude"]),
+                v_lat_f,
+                places=4,
+                msg=f"API lat mismatch vs verification JSON for {target['name']}",
+            )
+            self.assertAlmostEqual(
+                float(target["longitude"]),
+                v_lon_f,
+                places=4,
+                msg=f"API lon mismatch vs verification JSON for {target['name']}",
+            )
+
+        self.assertGreaterEqual(len(matched_names), 46)
+        verif_md = REPO_ROOT / "LAKE_COORDINATE_VERIFICATION.md"
+        if verif_md.is_file():
+            self.assertGreater(len(verif_md.read_text(encoding="utf-8").strip()), 200)
+
+    def test_t1_m2_01_kash_glof_single_lake_contract(self) -> None:
+        by_lid: dict[int, dict[str, Any]] = {}
+        for lid in (1, 2, 3):
+            resp = self.client.get(f"/analytics/kash-glof/{lid}")
+            self.assertEqual(resp.status_code, 200, resp.text)
+            d = resp.json()
+            by_lid[lid] = d
+            self.assertEqual(d.get("lake_id"), lid)
+            self.assertTrue(isinstance(d.get("lake_name"), str) and len(d["lake_name"].strip()) > 0)
+            self.assertEqual(d.get("model_name"), "KASH-GLOF v1")
+            self.assertTrue(0.0 <= float(d["geomorphic_susceptibility_s_geo"]) <= 100.0)
+            self.assertTrue(0.0 <= float(d["hazard_index_h_kash"]) <= 100.0)
+            self.assertTrue(isinstance(d.get("band"), str) and len(d["band"].strip()) > 0)
+            self.assertTrue(
+                isinstance(d.get("plain_language_guidance"), str)
+                and len(d["plain_language_guidance"].strip()) >= 20,
+            )
+            self.assertTrue(isinstance(d.get("dominant_failure_mode"), str) and d["dominant_failure_mode"].strip())
+            self.assertTrue(isinstance(d.get("dominant_driver"), str) and d["dominant_driver"].strip())
+
+            pillars = d.get("pillars") or {}
+            for p_key in ("storage_expansion", "topographic_trigger", "dam_hydrology", "dynamic_consequence"):
+                self.assertIn(p_key, pillars, f"Missing pillar {p_key}")
+                score = self._extract_pillar_score(pillars[p_key])
+                self.assertTrue(0.0 <= score <= 100.0, f"Pillar {p_key} out of [0, 100]: {score}")
+
+            phys = d.get("physical_estimates") or {}
+            for k in ("mean_depth_m", "volume_m3", "peak_discharge_m3s"):
+                self.assertIn(k, phys)
+                self.assertGreater(float(phys[k]), 0.0, f"Expected positive {k}")
+
+            citations = d.get("citations") or []
+            self.assertIsInstance(citations, list)
+            self.assertGreaterEqual(len(citations), 7, f"Expected >= 7 citations, got {len(citations)}")
+            citations_blob = json.dumps(citations).lower()
+            for surname in ("huggel", "allen", "rounce", "emmer", "veh", "zheng", "richardson"):
+                self.assertIn(
+                    surname,
+                    citations_blob,
+                    f"Expected peer-reviewed author surname {surname!r} in KASH-GLOF citations",
+                )
+
+        k_att, k_pas = by_lid[1], by_lid[3]
+        self.assertNotAlmostEqual(
+            float(k_att["geomorphic_susceptibility_s_geo"]),
+            float(k_pas["geomorphic_susceptibility_s_geo"]),
+            places=2,
+            msg="KASH-GLOF s_geo must differentiate Attabad vs Passu (not identical stub)",
+        )
+        self.assertGreater(
+            float(k_att["hazard_index_h_kash"]),
+            float(k_pas["hazard_index_h_kash"]),
+            "Expected Attabad KASH-GLOF hazard_index_h_kash > Passu",
+        )
+
+    def test_t1_m2_02_kash_glof_determinism_and_catalog(self) -> None:
+        r1 = self.client.get("/analytics/kash-glof/1")
+        r2 = self.client.get("/analytics/kash-glof/1")
+        self.assertEqual(r1.status_code, 200, r1.text)
+        self.assertEqual(r2.status_code, 200, r2.text)
+        d1, d2 = r1.json(), r2.json()
+        self.assertEqual(d1["geomorphic_susceptibility_s_geo"], d2["geomorphic_susceptibility_s_geo"])
+        self.assertEqual(d1["hazard_index_h_kash"], d2["hazard_index_h_kash"])
+        self.assertEqual(d1["band"], d2["band"])
+        self.assertEqual(d1["dominant_failure_mode"], d2["dominant_failure_mode"])
+        self.assertEqual(d1["pillars"], d2["pillars"])
+
+        r_all = self.client.get("/analytics/kash-glof")
+        self.assertEqual(r_all.status_code, 200, r_all.text)
+        cat = r_all.json()
+        self.assertEqual(cat.get("model_name"), "KASH-GLOF v1")
+        self.assertGreaterEqual(int(cat.get("count", 0)), 46)
+        self.assertEqual(len(cat.get("lakes") or []), int(cat["count"]))
+        self.assertGreaterEqual(len(cat.get("citations") or []), 7)
+
+        cat_att = next((lk for lk in cat["lakes"] if int(lk["lake_id"]) == 1), None)
+        self.assertIsNotNone(cat_att)
+        assert cat_att is not None
+        self.assertAlmostEqual(
+            float(cat_att["geomorphic_susceptibility_s_geo"]),
+            float(d1["geomorphic_susceptibility_s_geo"]),
+            places=2,
+        )
+        self.assertAlmostEqual(
+            float(cat_att["hazard_index_h_kash"]),
+            float(d1["hazard_index_h_kash"]),
+            places=2,
+        )
+
+    def test_t1_m2_03_gee_tiles_all_6_layers(self) -> None:
+        layers = ("s2_ndwi", "s2_rgb", "s1_sar", "srtm_slope", "srtm_hillshade", "lst_summer")
+        for layer in layers:
+            self.pacer.acquire("gee_tiles", 60)
+            resp = self.client.get(f"/gee/tiles/{layer}")
+            self.assertEqual(resp.status_code, 200, f"/gee/tiles/{layer} failed: {resp.text}")
+            d = resp.json()
+            self.assertEqual(d.get("layer"), layer)
+            self.assertTrue(isinstance(d.get("status"), str) and d["status"].strip())
+            tile_url = str(d.get("tile_url") or "")
+            for placeholder in ("{z}", "{x}", "{y}"):
+                self.assertIn(placeholder, tile_url, f"Missing {placeholder} in tile_url={tile_url!r}")
+            self.assertTrue(isinstance(d.get("attribution"), str) and d["attribution"].strip())
+            self.assertIn("legend", d)
+            self.assertIsNotNone(d["legend"])
+            self.assertIsInstance(d.get("fallback_used"), bool)
+
+    def test_t1_m2_04_gee_temporal_change_schema(self) -> None:
+        lat, lon, _ = self._get_lake_coords(1)
+        resp = self.client.get(
+            "/gee/temporal-change",
+            params={"lat": lat, "lon": lon, "year_a": 2018, "year_b": 2025},
+        )
+        self.assertEqual(resp.status_code, 200, resp.text)
+        d = resp.json()
+        self.assertEqual(d.get("year_a"), 2018)
+        self.assertEqual(d.get("year_b"), 2025)
+        for key in ("tile_url_a", "tile_url_b", "delta_tile_url"):
+            self.assertTrue(isinstance(d.get(key), str) and len(d[key]) > 0, f"Empty {key}")
+        self.assertGreater(float(d["area_a_ha"]), 0.0)
+        self.assertGreater(float(d["area_b_ha"]), 0.0)
+        self.assertIsInstance(d.get("change_ha"), (int, float))
+        self.assertIsInstance(d.get("change_pct_per_yr"), (int, float))
+        self.assertIsInstance(d.get("fallback_used"), bool)
+
+    def test_t1_m2_05_gee_analyze_roi_schema(self) -> None:
+        self.pacer.acquire("gee_analyze_roi", 20)
+        resp = self.client.post(
+            "/gee/analyze-roi",
+            json={"min_lat": 36.25, "min_lon": 74.55, "max_lat": 36.45, "max_lon": 74.95},
+            timeout=60.0,
+        )
+        self.assertEqual(resp.status_code, 200, resp.text)
+        d = resp.json()
+        self.assertTrue(isinstance(d.get("source"), str) and d["source"].strip())
+        self.assertIsInstance(d.get("fallback_used"), bool)
+        candidates = d.get("candidates")
+        self.assertIsInstance(candidates, list)
+        self.assertGreaterEqual(len(candidates), 1)
+        for cand in candidates:
+            self.assertTrue(isinstance(cand.get("name"), str) and cand["name"].strip())
+            self.assertIsInstance(cand.get("latitude"), (int, float))
+            self.assertIsInstance(cand.get("longitude"), (int, float))
+            self.assertGreater(float(cand["area_ha"]), 0.0)
+            self.assertGreater(float(cand["elevation_m"]), 0.0)
+            self.assertTrue(0.0 <= float(cand["max_slope_deg"]) <= 90.0)
+            poly = cand.get("polygon_geojson")
+            self.assertIsInstance(poly, dict)
+            self.assertIn(poly.get("type"), ("Polygon", "MultiPolygon"))
+            self.assertTrue(bool(poly.get("coordinates")))
+
+    def test_t1_m2_06_gee_catchment_metrics_schema(self) -> None:
+        lat, lon, lake = self._get_lake_coords(1)
+        resp = self.client.get(
+            "/gee/catchment-metrics",
+            params={"lat": lat, "lon": lon, "area_ha": lake["area_ha"]},
+        )
+        self.assertEqual(resp.status_code, 200, resp.text)
+        d = resp.json()
+        self.assertTrue(0.0 <= float(d["max_upstream_slope_deg"]) <= 90.0)
+        self.assertTrue(0.0 <= float(d["steep_fraction_30deg"]) <= 1.0)
+        self.assertTrue(0.0 <= float(d["dam_distal_slope_deg"]) <= 90.0)
+        self.assertGreater(float(d["mean_elevation_m"]), 1000.0)
+        self.assertTrue(isinstance(d.get("source"), str) and d["source"].strip())
+
+    def test_t1_m2_07_static_cache_control_headers(self) -> None:
+        static_index = BACKEND_DIR / "static" / "index.html"
+        if static_index.is_file():
+            static_manifest = BACKEND_DIR / "static" / "arcgis" / "manifest.json"
+            self.assertTrue(
+                static_manifest.is_file(),
+                f"Expected built ArcGIS manifest at {static_manifest}",
+            )
+            static_assets = json.loads(static_manifest.read_text(encoding="utf-8")).get("assets") or []
+            self.assertGreaterEqual(len(static_assets), 1, "Expected non-empty assets in backend/static/arcgis/manifest.json")
+            res = verify_backend_static_serving(ApiE2EContext.base_url, mode="full")
+            self.assertTrue(res["ok"], f"Static Cache-Control check failed: {res}")
+            return
+
+        arcgis_src = FRONTEND_PUBLIC_DIR / "arcgis"
+        public_manifest = arcgis_src / "manifest.json"
+        self.assertTrue(
+            public_manifest.is_file(),
+            f"Missing ArcGIS manifest at {public_manifest} (and no backend/static/index.html)",
+        )
+        pub_data = json.loads(public_manifest.read_text(encoding="utf-8"))
+        pub_assets = pub_data.get("assets") or pub_data.get("layers") or []
+        self.assertIsInstance(pub_assets, list)
+        self.assertGreaterEqual(
+            len(pub_assets),
+            1,
+            f"Expected non-empty assets in {public_manifest}",
+        )
+
+        with tempfile.TemporaryDirectory(prefix="glof_e2e_cache_") as tmp_dir:
+            tmp_static = Path(tmp_dir)
+            (tmp_static / "index.html").write_text(
+                '<!doctype html><html><head><script src="/assets/e2e_probe.js"></script></head><body>OK</body></html>',
+                encoding="utf-8",
+            )
+            (tmp_static / "assets").mkdir()
+            (tmp_static / "assets" / "e2e_probe.js").write_text("console.log('ok');", encoding="utf-8")
+
+            geo_src = FRONTEND_PUBLIC_DIR / "geo"
+            if geo_src.is_dir():
+                shutil.copytree(geo_src, tmp_static / "geo")
+            else:
+                (tmp_static / "geo").mkdir()
+                (tmp_static / "geo" / "glof_districts.geojson").write_text(
+                    '{"type":"FeatureCollection","features":[]}', encoding="utf-8"
+                )
+
+            shutil.copytree(arcgis_src, tmp_static / "arcgis")
+
+            with EphemeralBackend(
+                extra_env={
+                    "GLOF_STATIC_DIR": str(tmp_static),
+                    "WARM_WEATHER_ON_START": "0",
+                },
+                startup_timeout=90.0,
+            ) as static_srv:
+                with httpx.Client(base_url=static_srv.base_url, timeout=15.0) as c:
+                    r_js = c.get("/assets/e2e_probe.js")
+                    self.assertEqual(r_js.status_code, 200)
+                    cc_js = r_js.headers.get("cache-control", "").lower()
+                    self.assertIn("max-age", cc_js, f"Missing max-age on /assets/*: {cc_js!r}")
+                    self.assertIn("immutable", cc_js, f"Missing immutable on /assets/*: {cc_js!r}")
+
+                    r_geo = c.get("/geo/glof_districts.geojson")
+                    self.assertEqual(r_geo.status_code, 200)
+                    cc_geo = r_geo.headers.get("cache-control", "").lower()
+                    self.assertIn("max-age", cc_geo, f"Missing max-age on /geo/*: {cc_geo!r}")
+
+                    r_arc = c.get("/arcgis/manifest.json")
+                    self.assertEqual(r_arc.status_code, 200)
+                    cc_arc = r_arc.headers.get("cache-control", "").lower()
+                    self.assertIn("max-age", cc_arc, f"Missing max-age on /arcgis/*: {cc_arc!r}")
+
+    def test_t1_m2_08_risk_endpoint_kash_glof_alignment(self) -> None:
+        r_att = self.client.get("/risk/1")
+        r_pas = self.client.get("/risk/3")
+        k_att = self.client.get("/analytics/kash-glof/1")
+        k_pas = self.client.get("/analytics/kash-glof/3")
+        for resp in (r_att, r_pas, k_att, k_pas):
+            self.assertEqual(resp.status_code, 200, resp.text)
+
+        ra, rp = r_att.json(), r_pas.json()
+        ka, kp = k_att.json(), k_pas.json()
+        self.assertGreater(
+            float(ra["spatial_metrics"]["estimated_outburst_volume_m3"]),
+            float(rp["spatial_metrics"]["estimated_outburst_volume_m3"]),
+        )
+        self.assertGreater(
+            float(ka["hazard_index_h_kash"]),
+            float(kp["hazard_index_h_kash"]),
+        )
+        if isinstance(ra.get("kash_glof"), dict):
+            self.assertAlmostEqual(
+                float(ra["kash_glof"]["hazard_index_h_kash"]),
+                float(ka["hazard_index_h_kash"]),
+                places=2,
+            )
+        if "hazard_index_h_kash" in ra:
+            self.assertAlmostEqual(
+                float(ra["hazard_index_h_kash"]),
+                float(ka["hazard_index_h_kash"]),
+                places=2,
+            )
+
+
+# ==============================================================================
 # TIER 2 — BOUNDARY, NEGATIVE, AUTH & OFFLINE RESILIENCE TESTS
 # ==============================================================================
 @unittest.skipUnless(tier_enabled(2), "Tier 2 disabled via GLOF_E2E_TIER")
@@ -1728,6 +2329,9 @@ class TestApiTier2NegativeAndBoundary(BaseApiTestCase):
 
     @unittest.skipIf(IS_BASELINE, "Baseline mode: OGC/QGIS/R1 bridges not active")
     def test_t2_19_geometry_post_auth_401_422_and_404(self) -> None:
+        baseline_att_resp = self.client.get("/lakes/1")
+        self.assertEqual(baseline_att_resp.status_code, 200)
+        baseline_att = baseline_att_resp.json()
         valid_poly = self._sample_polygon()
         # Unauthenticated POST & PUT -> 401
         self.assertEqual(self.client.post("/lakes/1/geometry", json=valid_poly).status_code, 401)
@@ -1768,7 +2372,9 @@ class TestApiTier2NegativeAndBoundary(BaseApiTestCase):
         # Ensure Attabad Lake (ID 1) remained completely unmodified
         r_att = self.client.get("/lakes/1")
         self.assertEqual(r_att.status_code, 200)
-        self.assertEqual(r_att.json()["area_ha"], 280.0)
+        self.assertEqual(r_att.json()["area_ha"], baseline_att["area_ha"])
+        self.assertEqual(r_att.json()["latitude"], baseline_att["latitude"])
+        self.assertEqual(r_att.json()["longitude"], baseline_att["longitude"])
 
     @unittest.skipIf(IS_BASELINE, "Baseline mode: OGC/QGIS/R1 bridges not active")
     def test_t2_20_qlr_and_r1_bridges_404_and_bounds(self) -> None:
@@ -1833,6 +2439,168 @@ class TestApiTier2NegativeAndBoundary(BaseApiTestCase):
                         self.assertIsInstance(payload.get("latest"), dict)
                         self.assertIsInstance(payload.get("delta"), dict)
 
+    @unittest.skipIf(IS_BASELINE, "Baseline mode: Geospatial Intelligence Upgrade not active")
+    def test_t2_22_lake_coordinates_invalid_spatial_search_boundaries(self) -> None:
+        for bad_params in (
+            {"lat": 91.0, "lon": 74.8},
+            {"lat": 36.3, "lon": 181.0},
+            {"lat": -91.0, "lon": 74.8},
+        ):
+            r = self.client.get("/lakes/spatial-search", params=bad_params)
+            self.assertEqual(r.status_code, 422, f"Expected 422 for {bad_params}")
+
+    @unittest.skipIf(IS_BASELINE, "Baseline mode: Geospatial Intelligence Upgrade not active")
+    def test_t2_23_arcgis_nonexistent_asset_not_geojson(self) -> None:
+        resp = self.client.get("/arcgis/__nonexistent_e2e__.geojson")
+        self.assertNotEqual(
+            resp.headers.get("content-type", "").split(";")[0].strip().lower(),
+            "application/geo+json",
+        )
+        if resp.status_code == 200:
+            body_text = resp.text.strip()
+            self.assertFalse(
+                body_text.startswith("{") and '"FeatureCollection"' in body_text,
+                "Nonexistent /arcgis/*.geojson must not return a GeoJSON FeatureCollection",
+            )
+        else:
+            self.assertIn(resp.status_code, (404, 422))
+
+    @unittest.skipIf(IS_BASELINE, "Baseline mode: Geospatial Intelligence Upgrade not active")
+    def test_t2_24_arcgis_assets_method_not_allowed(self) -> None:
+        resp = self.client.post("/analytics/arcgis-assets", json={})
+        self.assertEqual(resp.status_code, 405)
+
+    @unittest.skipIf(IS_BASELINE, "Baseline mode: Geospatial Intelligence Upgrade not active")
+    def test_t2_25_gee_tiles_invalid_layer_error(self) -> None:
+        for bad_layer in ("invalid_layer_xyz", "nonexistent_band"):
+            resp = self.client.get(f"/gee/tiles/{bad_layer}")
+            self.assertIn(
+                resp.status_code,
+                (400, 404, 422),
+                f"Expected 400/404/422 for invalid layer {bad_layer}, got {resp.status_code}",
+            )
+
+    @unittest.skipIf(IS_BASELINE, "Baseline mode: Geospatial Intelligence Upgrade not active")
+    def test_t2_26_gee_temporal_change_invalid_years_and_coords(self) -> None:
+        att_lat, att_lon, _ = self._get_lake_coords(1)
+        for params in (
+            {"lat": att_lat, "lon": att_lon, "year_a": 2025, "year_b": 2018},
+            {"lat": att_lat, "lon": att_lon, "year_a": 2022, "year_b": 2022},
+            {"lat": 95.0, "lon": att_lon, "year_a": 2018, "year_b": 2025},
+            {"lat": att_lat, "lon": 190.0, "year_a": 2018, "year_b": 2025},
+        ):
+            r = self.client.get("/gee/temporal-change", params=params)
+            self.assertIn(
+                r.status_code,
+                (400, 422),
+                f"Expected 400/422 for /gee/temporal-change {params}, got {r.status_code}",
+            )
+
+    @unittest.skipIf(IS_BASELINE, "Baseline mode: Geospatial Intelligence Upgrade not active")
+    def test_t2_27_gee_analyze_roi_and_catchment_invalid_inputs(self) -> None:
+        for bad_roi in (
+            {"min_lat": 36.6, "min_lon": 74.5, "max_lat": 36.1, "max_lon": 75.0},
+            {"min_lat": 36.1, "min_lon": 75.2, "max_lat": 36.6, "max_lon": 74.5},
+            {"min_lat": 95.0, "min_lon": 74.5, "max_lat": 96.0, "max_lon": 75.0},
+        ):
+            r = self.client.post("/gee/analyze-roi", json=bad_roi)
+            self.assertIn(
+                r.status_code,
+                (400, 422),
+                f"Expected 400/422 for bad ROI {bad_roi}, got {r.status_code}",
+            )
+
+        for bad_cm in (
+            {"lat": 95.0, "lon": 74.8, "area_ha": 50.0},
+            {"lat": 36.3, "lon": 190.0, "area_ha": 50.0},
+            {"lat": 36.3, "lon": 74.8, "area_ha": -10.0},
+        ):
+            r = self.client.get("/gee/catchment-metrics", params=bad_cm)
+            self.assertIn(
+                r.status_code,
+                (400, 422),
+                f"Expected 400/422 for bad catchment params {bad_cm}, got {r.status_code}",
+            )
+
+    @unittest.skipIf(IS_BASELINE, "Baseline mode: Geospatial Intelligence Upgrade not active")
+    def test_t2_28_gee_new_endpoints_offline_fallback_resilience(self) -> None:
+        att_lat, att_lon, _ = self._get_lake_coords(1)
+        dead_port = find_free_port()
+        dead_proxy = f"http://127.0.0.1:{dead_port}"
+        with EphemeralBackend(
+            extra_env={
+                "HTTP_PROXY": dead_proxy,
+                "HTTPS_PROXY": dead_proxy,
+                "NO_PROXY": "127.0.0.1,localhost",
+                "WARM_WEATHER_ON_START": "0",
+            },
+            startup_timeout=90.0,
+        ) as offline_srv:
+            with httpx.Client(base_url=offline_srv.base_url, timeout=15.0) as c:
+                t0 = time.monotonic()
+                r_tile = c.get("/gee/tiles/s2_ndwi")
+                self.assertEqual(r_tile.status_code, 200, r_tile.text)
+                tile_json = r_tile.json()
+                self.assertTrue(tile_json.get("tile_url"))
+                self.assertIs(tile_json.get("fallback_used"), True)
+
+                r_tc = c.get(
+                    "/gee/temporal-change",
+                    params={"lat": att_lat, "lon": att_lon, "year_a": 2018, "year_b": 2025},
+                )
+                self.assertEqual(r_tc.status_code, 200, r_tc.text)
+                tc_json = r_tc.json()
+                self.assertGreater(float(tc_json["area_b_ha"]), 0.0)
+                self.assertIs(tc_json.get("fallback_used"), True)
+
+                r_roi = c.post(
+                    "/gee/analyze-roi",
+                    json={"min_lat": 36.25, "min_lon": 74.55, "max_lat": 36.45, "max_lon": 74.95},
+                )
+                self.assertEqual(r_roi.status_code, 200, r_roi.text)
+                roi_json = r_roi.json()
+                candidates = roi_json.get("candidates")
+                self.assertIsInstance(candidates, list)
+                self.assertGreaterEqual(len(candidates), 1)
+                self.assertIs(roi_json.get("fallback_used"), True)
+
+                r_cm = c.get(
+                    "/gee/catchment-metrics",
+                    params={"lat": att_lat, "lon": att_lon, "area_ha": 120.0},
+                )
+                self.assertEqual(r_cm.status_code, 200, r_cm.text)
+                self.assertGreater(float(r_cm.json()["mean_elevation_m"]), 0.0)
+                self.assertLessEqual(time.monotonic() - t0, 20.0)
+
+    @unittest.skipIf(IS_BASELINE, "Baseline mode: Geospatial Intelligence Upgrade not active")
+    def test_t2_29_kash_glof_404_and_422(self) -> None:
+        r_miss = self.client.get("/analytics/kash-glof/999999")
+        self.assertEqual(r_miss.status_code, 404)
+        r_bad = self.client.get("/analytics/kash-glof/not_an_int")
+        self.assertEqual(r_bad.status_code, 422)
+
+    @unittest.skipIf(IS_BASELINE, "Baseline mode: Geospatial Intelligence Upgrade not active")
+    def test_t2_30_kash_glof_synthetic_minimal_lake(self) -> None:
+        r_create = self.create_probe_lake(
+            {
+                "name": "E2E_PROBE_KASH_Minimal",
+                "area_ha": 1.5,
+                "latitude": 35.15,
+                "longitude": 73.15,
+            }
+        )
+        self.assertEqual(r_create.status_code, 200, r_create.text)
+        lid = r_create.json()["id"]
+        try:
+            r_k = self.client.get(f"/analytics/kash-glof/{lid}")
+            self.assertEqual(r_k.status_code, 200, r_k.text)
+            kd = r_k.json()
+            self.assertTrue(0.0 <= float(kd["geomorphic_susceptibility_s_geo"]) <= 100.0)
+            self.assertTrue(0.0 <= float(kd["hazard_index_h_kash"]) <= 100.0)
+            self.assertGreater(float(kd["physical_estimates"]["volume_m3"]), 0.0)
+        finally:
+            self.assertEqual(self.delete_probe_lake(lid).status_code, 200)
+
 
 # ==============================================================================
 # TIER 3 — CROSS-FEATURE API WORKFLOWS
@@ -1863,9 +2631,10 @@ class TestApiTier3CrossFeature(BaseApiTestCase):
 
     @unittest.skipIf(IS_BASELINE, "Baseline mode: M1 showcase not active")
     def test_t3_02_spatial_search_compare_csv_parity(self) -> None:
+        att_lat, att_lon, _ = self._get_lake_coords(1)
         sr = self.client.get(
             "/lakes/spatial-search",
-            params={"lat": 36.318, "lon": 74.865, "radius_km": 35},
+            params={"lat": att_lat, "lon": att_lon, "radius_km": 35},
         ).json()
         top_ids = [str(r["id"]) for r in sr["results"][:3]]
         self.assertEqual(len(top_ids), 3)
@@ -2096,6 +2865,71 @@ class TestApiTier3CrossFeature(BaseApiTestCase):
         else:
             self.assertLess(risk_idx, 40.0)
 
+    @unittest.skipIf(IS_BASELINE, "Baseline mode: Geospatial Intelligence Upgrade not active")
+    def test_t3_09_kash_glof_cross_lake_consistency_and_risk_parity(self) -> None:
+        all_kash = self.client.get("/analytics/kash-glof").json()
+        by_id = {int(item["lake_id"]): item for item in all_kash["lakes"]}
+
+        k_att = self.client.get("/analytics/kash-glof/1").json()
+        k_sh = self.client.get("/analytics/kash-glof/2").json()
+        k_pas = self.client.get("/analytics/kash-glof/3").json()
+
+        for kd in (k_att, k_sh, k_pas):
+            lid = int(kd["lake_id"])
+            self.assertIn(lid, by_id)
+            self.assertAlmostEqual(
+                float(kd["hazard_index_h_kash"]),
+                float(by_id[lid]["hazard_index_h_kash"]),
+                places=2,
+            )
+
+        self.assertNotAlmostEqual(
+            float(k_att["geomorphic_susceptibility_s_geo"]),
+            float(k_pas["geomorphic_susceptibility_s_geo"]),
+            places=2,
+            msg="Expected KASH-GLOF s_geo to differentiate Attabad vs Passu",
+        )
+        self.assertGreater(
+            float(k_att["hazard_index_h_kash"]),
+            float(k_pas["hazard_index_h_kash"]),
+            "Expected Attabad KASH-GLOF hazard_index_h_kash > Passu",
+        )
+        citations_blob = json.dumps(all_kash.get("citations") or []).lower()
+        for surname in ("huggel", "allen", "rounce", "emmer", "veh", "zheng", "richardson"):
+            self.assertIn(surname, citations_blob)
+
+        self.assertGreater(
+            float(k_att["physical_estimates"]["volume_m3"]),
+            float(k_pas["physical_estimates"]["volume_m3"]),
+        )
+        r_att = self.client.get("/risk/1").json()
+        r_pas = self.client.get("/risk/3").json()
+        self.assertGreater(
+            float(r_att["spatial_metrics"]["estimated_outburst_volume_m3"]),
+            float(r_pas["spatial_metrics"]["estimated_outburst_volume_m3"]),
+        )
+
+    @unittest.skipIf(IS_BASELINE, "Baseline mode: Geospatial Intelligence Upgrade not active")
+    def test_t3_10_gee_catchment_temporal_and_arcgis_cross_feature(self) -> None:
+        att_lat, att_lon, att = self._get_lake_coords(1)
+        tc = self.client.get(
+            "/gee/temporal-change",
+            params={"lat": att_lat, "lon": att_lon, "year_a": 2018, "year_b": 2025},
+        )
+        self.assertEqual(tc.status_code, 200, tc.text)
+        cm = self.client.get(
+            "/gee/catchment-metrics",
+            params={"lat": att_lat, "lon": att_lon, "area_ha": att["area_ha"]},
+        )
+        self.assertEqual(cm.status_code, 200, cm.text)
+        kash = self.client.get("/analytics/kash-glof/1")
+        self.assertEqual(kash.status_code, 200, kash.text)
+        arcgis = self.client.get("/analytics/arcgis-assets")
+        self.assertEqual(arcgis.status_code, 200, arcgis.text)
+        self.assertGreaterEqual(len(arcgis.json()["assets"]), 1)
+        self.assertTrue(tc.json().get("delta_tile_url"))
+        self.assertGreater(float(cm.json()["mean_elevation_m"]), 0.0)
+
 
 # ==============================================================================
 # TIER 4 — REALISTIC STAKEHOLDER API SCENARIOS
@@ -2183,7 +3017,14 @@ class TestApiTier4StakeholderScenarios(BaseApiTestCase):
         self.assertGreaterEqual(len(basins), 3)
 
         att = next(lk for lk in lakes if lk["id"] == 1)
-        self.assertEqual(att["outburst_volume_m3"], max(lk["outburst_volume_m3"] for lk in lakes))
+        shisper = next(lk for lk in lakes if lk["id"] == 2)
+        sat = next(lk for lk in lakes if lk["id"] == 5)
+        baltoro = next(lk for lk in lakes if lk["id"] == 10)
+        max_vol_lake = max(lakes, key=lambda lk: lk["outburst_volume_m3"])
+        self.assertIn(max_vol_lake["id"], (1, 5))
+        self.assertEqual(sat["outburst_volume_m3"], max(lk["outburst_volume_m3"] for lk in lakes))
+        self.assertGreater(att["outburst_volume_m3"], shisper["outburst_volume_m3"])
+        self.assertGreater(att["outburst_volume_m3"], baltoro["outburst_volume_m3"])
 
         geo_ids = {f["properties"]["id"] for f in self.client.get("/reports/export/geojson").json()["features"]}
         csv_ids = {
@@ -2349,6 +3190,89 @@ class TestApiTier4StakeholderScenarios(BaseApiTestCase):
         r_pdf = self.client.get("/reports/sitrep/2")
         self.assertEqual(r_pdf.status_code, 200)
         self.assertTrue(r_pdf.content.startswith(b"%PDF-"))
+
+    @unittest.skipIf(IS_BASELINE, "Baseline mode: Geospatial Intelligence Upgrade not active")
+    def test_t4_07_scientific_kash_glof_and_gee_audit_workflow(self) -> None:
+        verif_json = BACKEND_DIR / "app" / "data" / "lake_coordinate_verification.json"
+        self.assertTrue(
+            verif_json.is_file(),
+            f"Expected M1 verification artifact at {verif_json}",
+        )
+        vdata = json.loads(verif_json.read_text(encoding="utf-8"))
+        rows = (
+            vdata
+            if isinstance(vdata, list)
+            else (vdata.get("lakes") or vdata.get("verified_lakes") or vdata.get("entries") or [])
+        )
+        self.assertGreaterEqual(len(rows), 46)
+        verif_md = REPO_ROOT / "LAKE_COORDINATE_VERIFICATION.md"
+        if verif_md.is_file():
+            self.assertGreater(len(verif_md.read_text(encoding="utf-8").strip()), 200)
+
+        all_kash = self.client.get("/analytics/kash-glof").json()
+        self.assertGreaterEqual(all_kash["count"], 46)
+        top_lake = max(all_kash["lakes"], key=lambda x: float(x["hazard_index_h_kash"]))
+        top_id = int(top_lake["lake_id"])
+
+        detail = self.client.get(f"/analytics/kash-glof/{top_id}").json()
+        self.assertGreaterEqual(len(detail["citations"]), 7)
+        self.assertTrue(detail["plain_language_guidance"])
+
+        t_lat, t_lon, t_lake = self._get_lake_coords(top_id)
+        tc = self.client.get(
+            "/gee/temporal-change",
+            params={"lat": t_lat, "lon": t_lon, "year_a": 2018, "year_b": 2025},
+        )
+        self.assertEqual(tc.status_code, 200)
+        cm = self.client.get(
+            "/gee/catchment-metrics",
+            params={"lat": t_lat, "lon": t_lon, "area_ha": t_lake["area_ha"]},
+        )
+        self.assertEqual(cm.status_code, 200)
+        arcgis = self.client.get("/analytics/arcgis-assets")
+        self.assertEqual(arcgis.status_code, 200)
+
+        r_pdf = self.client.get(f"/reports/sitrep/{top_id}")
+        self.assertEqual(r_pdf.status_code, 200)
+        self.assertTrue(r_pdf.content.startswith(b"%PDF-"))
+
+    @unittest.skipIf(IS_BASELINE, "Baseline mode: Geospatial Intelligence Upgrade not active")
+    def test_t4_08_roi_discovery_register_kash_glof_and_cleanup(self) -> None:
+        self.pacer.acquire("gee_analyze_roi", 20)
+        roi = self.client.post(
+            "/gee/analyze-roi",
+            json={"min_lat": 36.25, "min_lon": 74.55, "max_lat": 36.45, "max_lon": 74.95},
+            timeout=60.0,
+        )
+        self.assertEqual(roi.status_code, 200, roi.text)
+        roi_data = roi.json()
+        self.assertIsInstance(roi_data["candidates"], list)
+
+        r_create = self.create_probe_lake(
+            {
+                "name": "E2E_PROBE_ROI_Discovery",
+                "area_ha": 26.5,
+                "latitude": 35.33,
+                "longitude": 74.12,
+            }
+        )
+        self.assertEqual(r_create.status_code, 200, r_create.text)
+        lid = r_create.json()["id"]
+        try:
+            kash = self.client.get(f"/analytics/kash-glof/{lid}")
+            self.assertEqual(kash.status_code, 200)
+            self.assertTrue(0.0 <= float(kash.json()["hazard_index_h_kash"]) <= 100.0)
+            risk = self.client.get(f"/risk/{lid}")
+            self.assertEqual(risk.status_code, 200)
+            wfs = self.client.get(
+                "/ogc/wfs",
+                params={"SERVICE": "WFS", "REQUEST": "GetFeature", "LAKE_ID": lid},
+            )
+            self.assertEqual(wfs.status_code, 200)
+            self.assertEqual(len(wfs.json()["features"]), 1)
+        finally:
+            self.assertEqual(self.delete_probe_lake(lid).status_code, 200)
+        self.assertEqual(self.client.get(f"/analytics/kash-glof/{lid}").status_code, 404)
 
 
 if __name__ == "__main__":

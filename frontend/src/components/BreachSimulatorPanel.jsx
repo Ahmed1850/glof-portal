@@ -315,7 +315,7 @@ export function BreachSimulatorPanel({
               }}
             >
               DEM: {provenance.elevation_source || 'local_gradient'} ·{' '}
-              {provenance.fallback_used ? 'Fallback' : 'Live/Cached'}
+              {provenance.fallback_used ? 'Fallback' : 'Sensor/Cached'}
             </span>
           )}
           {onClose && (

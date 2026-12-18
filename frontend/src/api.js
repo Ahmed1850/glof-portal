@@ -316,7 +316,7 @@ export function fetchLakeExposure(lakeId, params = {}, options = {}) {
 }
 
 /**
- * Fetch live hydro-meteorological telemetry with Watch/Warning/Critical thresholds (`GET /analytics/hydromet/{lakeId}`).
+ * Fetch current hydro-meteorological telemetry with Watch/Warning/Critical thresholds (`GET /analytics/hydromet/{lakeId}`).
  */
 export function fetchLakeHydromet(lakeId, options = {}) {
   return apiGet(`/analytics/hydromet/${encodeURIComponent(lakeId)}`, normalizeOptions(options));
@@ -467,4 +467,458 @@ export function fetchGeeExposure(lat, lon, riskLevel, options = {}) {
 
 export function fetchGeeStatus(options = {}) {
   return apiGet('/gee/status', { timeout: 10000, ...normalizeOptions(options) });
+}
+
+// ==================== STATIC GEOJSON & ARCGIS PRO CACHE ====================
+
+const _STATIC_GEO_CACHE = new Map();
+
+/**
+ * Fetch and cache static GeoJSON/JSON assets with in-flight promise deduplication.
+ * @param {string} url
+ * @param {{ signal?: AbortSignal, optional?: boolean }} [options]
+ */
+export function fetchStaticJsonCached(url, options = {}) {
+  const opts = normalizeOptions(options);
+  const target = url.startsWith('/') || /^https?:\/\//i.test(url) ? url : `/${url}`;
+  if (_STATIC_GEO_CACHE.has(target)) {
+    return _STATIC_GEO_CACHE.get(target);
+  }
+  const p = fetch(target, { signal: opts.signal })
+    .then(async (res) => {
+      if (!res.ok) {
+        if (opts.optional && res.status === 404) return null;
+        const err = new Error(`Static asset unavailable (${res.status}): ${target}`);
+        err.status = res.status;
+        throw err;
+      }
+      return res.json();
+    })
+    .catch((err) => {
+      _STATIC_GEO_CACHE.delete(target);
+      if (opts.optional && !isAbortError(err)) return null;
+      throw err;
+    });
+  _STATIC_GEO_CACHE.set(target, p);
+  return p;
+}
+
+export function fetchProvincialBoundaryGeoJson(options = {}) {
+  return fetchStaticJsonCached('/geo/glof_provincial_boundary.geojson', options);
+}
+
+export function fetchDistrictsGeoJson(options = {}) {
+  return fetchStaticJsonCached('/geo/glof_districts.geojson', options);
+}
+
+/**
+ * Fetch ArcGIS Pro web-ready layer manifest.
+ * Priority: 1) GET /analytics/arcgis-assets (M2), 2) static /arcgis/manifest.json, 3) empty fallback.
+ */
+export async function fetchArcgisAssets(options = {}) {
+  const opts = normalizeOptions(options);
+  try {
+    const data = await apiGet('/analytics/arcgis-assets', { timeout: 8000, ...opts });
+    if (data && Array.isArray(data.assets) && data.assets.length > 0) {
+      return {
+        available: true,
+        generated_by: data.generated_by || 'ArcGIS Pro / ArcPy',
+        assets: data.assets,
+      };
+    }
+  } catch (err) {
+    if (isAbortError(err)) throw err;
+  }
+
+  try {
+    const manifest = await fetchStaticJsonCached('/arcgis/manifest.json', { ...opts, optional: true });
+    const rawAssets = Array.isArray(manifest?.assets)
+      ? manifest.assets
+      : Array.isArray(manifest?.layers)
+        ? manifest.layers
+        : [];
+    const assets = rawAssets.map((a, idx) => ({
+      id: a.id || a.key || `arcgis_${idx}`,
+      name: a.name || a.title || `ArcGIS Layer ${idx + 1}`,
+      description: a.description || '',
+      url: a.url || (a.file ? `/arcgis/${a.file}` : `/arcgis/${a.id}.geojson`),
+      geometry_type: a.geometry_type || a.type || 'GeoJSON',
+      feature_count: Number(a.feature_count ?? a.count ?? 0),
+      style_hint: a.style_hint || a.kind || null,
+    }));
+    return {
+      available: assets.length > 0,
+      generated_by: manifest?.generated_by || 'ArcGIS Pro / ArcPy',
+      assets,
+    };
+  } catch (err) {
+    if (isAbortError(err)) throw err;
+  }
+
+  return { available: false, generated_by: 'ArcGIS Pro / ArcPy', assets: [] };
+}
+
+export async function fetchArcgisLayerGeoJson(assetUrl, options = {}) {
+  if (!assetUrl) return null;
+  const target = assetUrl.startsWith('/') || /^https?:\/\//i.test(assetUrl)
+    ? assetUrl
+    : `/arcgis/${assetUrl}`;
+  return fetchStaticJsonCached(target, { ...options, optional: true });
+}
+
+// ==================== KASH-GLOF v1 RESEARCH MODEL ====================
+
+export const KASH_GLOF_CITATIONS = [
+  {
+    id: 'huggel2002',
+    citation: 'Huggel et al. (2002)',
+    journal: 'Can. Geotech. J. 39(2):316–330',
+    role: 'Empirical lake depth D = 0.104·A^0.42 & outburst volume V = 0.104·A^1.42 scaling',
+  },
+  {
+    id: 'allen2019',
+    citation: 'Allen et al. (2019)',
+    journal: 'Sci. Bull. 64(7):435–444',
+    role: '4-factor Himalayan susceptibility, ≥30° avalanche source slope & 1 km dam distal slope',
+  },
+  {
+    id: 'rounce2016',
+    citation: 'Rounce et al. (2016)',
+    journal: 'HESS 20:3455–3475',
+    role: 'Ice/rock avalanche mass-movement trajectories (45–60°), freeboard & expansion rate',
+  },
+  {
+    id: 'emmer2014',
+    citation: 'Emmer & Vilímek (2014)',
+    journal: 'HESS 18(9):3461–3479',
+    role: 'Scenario-decomposed trigger pathways & dominant dam failure mode classification',
+  },
+  {
+    id: 'veh2020',
+    citation: 'Veh, Korup & Walz (2020)',
+    journal: 'PNAS 117(2):907–912',
+    role: 'Nonlinear lake volume & expansion rate outburst hazard scaling across High Mountain Asia',
+  },
+  {
+    id: 'zheng2021',
+    citation: 'Zheng et al. (2021)',
+    journal: 'Nature Clim. Change 11:411–417',
+    role: 'Weighted Third Pole multi-parameter susceptibility & downstream exposure synthesis',
+  },
+  {
+    id: 'richardson2000',
+    citation: 'Richardson & Reynolds (2000)',
+    journal: 'Quat. Int. 65–66:31–47',
+    role: 'Ice-cored moraine dam piping & Himalayan GLOF discharge mechanics',
+  },
+];
+
+function classifyKashBand(score) {
+  if (score >= 75) {
+    return {
+      band: 'Critical',
+      guidance:
+        'Extreme outburst volume, steep unstable dam or headwall, and high downstream exposure — maintain immediate early-warning vigilance.',
+    };
+  }
+  if (score >= 50) {
+    return {
+      band: 'High',
+      guidance:
+        'Large or expanding lake with steep avalanche or moraine-dam terrain — prioritize satellite monitoring and community readiness.',
+    };
+  }
+  if (score >= 25) {
+    return {
+      band: 'Moderate',
+      guidance:
+        'Noticeable water storage or steep surrounding slopes — track summer melt expansion and river gauge readings.',
+    };
+  }
+  return {
+    band: 'Low',
+    guidance: 'Compact or stable glacial lake with gentler surroundings — routine seasonal satellite check.',
+  };
+}
+
+function buildClientKashFallback(lake, riskRes = null, triggerRes = null) {
+  const areaHa = Math.max(0.5, Number(lake?.area_ha || 10));
+  const areaM2 = areaHa * 10000;
+  const meanDepthM = Math.max(3.5, Math.min(90, 0.104 * Math.pow(areaM2, 0.42)));
+  const volumeM3 = areaM2 * meanDepthM;
+  const qpM3s = 0.0048 * Math.pow(volumeM3, 0.89);
+  const glacierKm = Number(riskRes?.spatial_metrics?.dist_to_glacier_km ?? 4.5);
+  const expPct = Number(riskRes?.spatial_metrics?.estimated_expansion_rate_pct ?? 4.0);
+  const slopeDeg = Number(riskRes?.spatial_metrics?.terrain_slope_deg ?? 24.0);
+  const trigScore = Number(triggerRes?.composite_trigger_score ?? 25.0) / 100;
+
+  const sVol = Math.min(1, Math.max(0, Math.log1p(volumeM3 / 1e5) / Math.log1p(500)));
+  const sExp = Math.min(1, Math.max(0, expPct / 25));
+  const p1 = +(0.65 * sVol + 0.35 * sExp).toFixed(3);
+  const sAval = Math.min(1, Math.max(0, 0.6 * Math.min(1, (slopeDeg + 8 - 14) / 36) + 0.2));
+  const sGlac = Math.exp(-glacierKm / 4.5);
+  const p2 = +(0.60 * sAval + 0.40 * sGlac).toFixed(3);
+  const p3 = +Math.min(1, 0.45 * 0.45 + 0.30 * 0.85 + 0.25 * 0.4).toFixed(3);
+  const sQp = Math.min(1, Math.log1p(qpM3s) / Math.log1p(15000));
+  const cDown = 0.55 * 0.35 + 0.45 * sQp;
+  const p4 = +(0.45 * trigScore + 0.55 * cDown).toFixed(3);
+
+  const sGeo = +((100 * (0.30 * p1 + 0.25 * p2 + 0.20 * p3)) / 0.75).toFixed(1);
+  const hKash = +(100 * (0.30 * p1 + 0.25 * p2 + 0.20 * p3 + 0.25 * p4)).toFixed(1);
+  const { band, guidance } = classifyKashBand(hKash);
+
+  return {
+    lake_id: lake?.id,
+    lake_name: lake?.name || `Lake #${lake?.id}`,
+    model_name: 'KASH-GLOF v1 (Client Baseline Adapter)',
+    fallback_used: true,
+    geomorphic_susceptibility_s_geo: sGeo,
+    hazard_index_h_kash: hKash,
+    band,
+    plain_language_guidance: guidance,
+    dominant_failure_mode: p2 >= p3 ? 'Ice/Rock Avalanche Overtopping' : 'Moraine/Dam Distal Piping',
+    dominant_driver: p1 >= p2 ? 'Lake Storage & Expansion' : 'Steep Headwall & Glacier Proximity',
+    pillars: {
+      storage_expansion: Math.round(p1 * 100),
+      topographic_trigger: Math.round(p2 * 100),
+      dam_hydrology: Math.round(p3 * 100),
+      dynamic_consequence: Math.round(p4 * 100),
+    },
+    physical_estimates: {
+      mean_depth_m: +meanDepthM.toFixed(1),
+      volume_m3: Math.round(volumeM3),
+      peak_discharge_m3s: Math.round(qpM3s),
+    },
+    citations: KASH_GLOF_CITATIONS,
+  };
+}
+
+function normalizeKashPayload(raw) {
+  const pillars = raw?.pillars || {};
+  const toPct = (v) => (v == null ? 0 : Number(v) <= 1.0 ? Math.round(Number(v) * 100) : Math.round(Number(v)));
+  return {
+    ...raw,
+    model_name: raw?.model_name || 'KASH-GLOF v1',
+    fallback_used: Boolean(raw?.fallback_used),
+    geomorphic_susceptibility_s_geo: Number(raw?.geomorphic_susceptibility_s_geo ?? raw?.s_geo ?? 0),
+    hazard_index_h_kash: Number(raw?.hazard_index_h_kash ?? raw?.h_kash ?? 0),
+    pillars: {
+      storage_expansion: toPct(pillars.storage_expansion),
+      topographic_trigger: toPct(pillars.topographic_trigger),
+      dam_hydrology: toPct(pillars.dam_hydrology),
+      dynamic_consequence: toPct(pillars.dynamic_consequence),
+    },
+    citations: Array.isArray(raw?.citations) && raw.citations.length ? raw.citations : KASH_GLOF_CITATIONS,
+  };
+}
+
+export async function fetchKashGlofLake(lakeId, lakeFallbackObj = null, options = {}) {
+  const opts = normalizeOptions(options);
+  try {
+    const data = await apiGet(`/analytics/kash-glof/${encodeURIComponent(lakeId)}`, opts);
+    return normalizeKashPayload(data);
+  } catch (err) {
+    if (isAbortError(err)) throw err;
+    const [riskRes, trigRes] = await Promise.allSettled([
+      fetchLakeRisk(lakeId, opts),
+      fetchLakeTriggers(lakeId, opts),
+    ]);
+    const riskData = riskRes.status === 'fulfilled' ? riskRes.value : null;
+    const trigData = trigRes.status === 'fulfilled' ? trigRes.value : null;
+    if (riskData?.kash_glof) {
+      return normalizeKashPayload(riskData.kash_glof);
+    }
+    return buildClientKashFallback(
+      lakeFallbackObj || { id: lakeId, name: riskData?.lake_name, area_ha: riskData?.area_ha },
+      riskData,
+      trigData,
+    );
+  }
+}
+
+export async function fetchKashGlofAll(lakesFallback = [], options = {}) {
+  const opts = normalizeOptions(options);
+  try {
+    const data = await apiGet('/analytics/kash-glof', opts);
+    const list = Array.isArray(data?.lakes) ? data.lakes.map(normalizeKashPayload) : [];
+    return {
+      ...data,
+      lakes: list,
+      citations: data?.citations?.length ? data.citations : KASH_GLOF_CITATIONS,
+      fallback_used: Boolean(data?.fallback_used),
+    };
+  } catch (err) {
+    if (isAbortError(err)) throw err;
+    const list = (lakesFallback || [])
+      .map((l) => buildClientKashFallback(l))
+      .sort((a, b) => b.hazard_index_h_kash - a.hazard_index_h_kash);
+    return {
+      model_name: 'KASH-GLOF v1 (Client Baseline Adapter)',
+      count: list.length,
+      lakes: list,
+      citations: KASH_GLOF_CITATIONS,
+      fallback_used: true,
+    };
+  }
+}
+
+// ==================== EXPANDED GEE EARTH OBSERVATION ENDPOINTS ====================
+
+const _GEE_TILE_CACHE = new Map();
+
+/**
+ * Fetch zoomable GEE getMapId() XYZ tile URL (`GET /gee/tiles/{layer}`).
+ * Layers: 's2_ndwi' | 's2_rgb' | 's1_sar' | 'srtm_slope' | 'srtm_hillshade' | 'lst_summer'
+ */
+export async function fetchGeeTileLayer(layer = 's2_ndwi', params = {}, options = {}) {
+  const opts = normalizeOptions(options);
+  const cacheKey = `${layer}:${params.year ?? ''}:${params.lat ?? ''}:${params.lon ?? ''}`;
+  const cached = _GEE_TILE_CACHE.get(cacheKey);
+  if (cached && Date.now() - cached.ts < 20 * 60 * 1000) {
+    return cached.data;
+  }
+  try {
+    const data = await apiGet(`/gee/tiles/${encodeURIComponent(layer)}`, {
+      params,
+      timeout: 30000,
+      ...opts,
+    });
+    _GEE_TILE_CACHE.set(cacheKey, { ts: Date.now(), data });
+    return data;
+  } catch (err) {
+    if (isAbortError(err)) throw err;
+    const ogcMap = {
+      s2_ndwi: 'inundation_zones',
+      s2_rgb: 'satellite_basemap',
+      s1_sar: 'bathymetry',
+      srtm_slope: 'bathymetry',
+      srtm_hillshade: 'satellite_basemap',
+      lst_summer: 'inundation_zones',
+    };
+    return {
+      layer,
+      status: 'fallback',
+      tile_url: getOgcTileUrl(ogcMap[layer] || 'satellite_basemap'),
+      attribution: 'GLOF Portal OGC Fallback Tile Service',
+      legend: { label: layer, min: 0, max: 1 },
+      fallback_used: true,
+    };
+  }
+}
+
+/**
+ * Dual-date temporal change & delta-NDWI XYZ tiles (`GET /gee/temporal-change`).
+ */
+export async function fetchGeeTemporalChange(params = {}, options = {}) {
+  const opts = normalizeOptions(options);
+  try {
+    return await apiGet('/gee/temporal-change', {
+      params: {
+        lat: params.lat,
+        lon: params.lon,
+        year_a: params.year_a ?? 2018,
+        year_b: params.year_b ?? 2025,
+      },
+      timeout: 45000,
+      ...opts,
+    });
+  } catch (err) {
+    if (isAbortError(err)) throw err;
+    if (params.lakeId) {
+      const cmp = await fetchSentinelCompare(
+        params.lakeId,
+        {
+          past_year: params.year_a ?? 2018,
+          latest_year: params.year_b ?? 2025,
+          sensor: 's2_ndwi',
+        },
+        opts,
+      );
+      return {
+        year_a: params.year_a ?? 2018,
+        year_b: params.year_b ?? 2025,
+        tile_url_a: getSentinelCompareImageUrl(params.lakeId, { year: params.year_a ?? 2018, sensor: 's2_ndwi' }),
+        tile_url_b: getSentinelCompareImageUrl(params.lakeId, { year: params.year_b ?? 2025, sensor: 's2_ndwi' }),
+        delta_tile_url: null,
+        area_a_ha: cmp?.past?.area_ha ?? null,
+        area_b_ha: cmp?.latest?.area_ha ?? null,
+        change_ha: cmp?.delta?.area_ha_change ?? 0,
+        change_pct_per_yr:
+          cmp?.delta?.pct_change != null
+            ? +(Number(cmp.delta.pct_change) / Math.max(1, Number(cmp.delta.years_span || 1))).toFixed(2)
+            : 0,
+        fallback_used: true,
+      };
+    }
+    return {
+      year_a: params.year_a ?? 2018,
+      year_b: params.year_b ?? 2025,
+      tile_url_a: null,
+      tile_url_b: null,
+      delta_tile_url: null,
+      area_a_ha: null,
+      area_b_ha: null,
+      change_ha: 0,
+      change_pct_per_yr: 0,
+      fallback_used: true,
+    };
+  }
+}
+
+/**
+ * Vectorize water polygons inside a bounding box (`POST /gee/analyze-roi`).
+ */
+export async function analyzeGeeRoi(bbox, options = {}) {
+  const opts = normalizeOptions(options);
+  try {
+    return await apiSend('post', '/gee/analyze-roi', bbox, { timeout: 60000, ...opts });
+  } catch (err) {
+    if (isAbortError(err)) throw err;
+    const spatial = await fetchSpatialSearch(
+      {
+        min_lat: bbox.min_lat,
+        min_lon: bbox.min_lon,
+        max_lat: bbox.max_lat,
+        max_lon: bbox.max_lon,
+      },
+      opts,
+    );
+    return {
+      source: 'Inventory BBox Fallback',
+      fallback_used: true,
+      candidates: (spatial?.results || []).map((r) => ({
+        name: r.name,
+        latitude: r.latitude,
+        longitude: r.longitude,
+        area_ha: r.area_ha,
+        elevation_m: null,
+        max_slope_deg: null,
+        polygon_geojson: null,
+      })),
+    };
+  }
+}
+
+/**
+ * Upstream avalanche slope & dam distal slope metrics (`GET /gee/catchment-metrics`).
+ */
+export async function fetchGeeCatchmentMetrics(params = {}, options = {}) {
+  const opts = normalizeOptions(options);
+  try {
+    return await apiGet('/gee/catchment-metrics', {
+      params: { lat: params.lat, lon: params.lon, area_ha: params.area_ha },
+      timeout: 30000,
+      ...opts,
+    });
+  } catch (err) {
+    if (isAbortError(err)) throw err;
+    return {
+      max_upstream_slope_deg: null,
+      steep_fraction_30deg: null,
+      dam_distal_slope_deg: null,
+      mean_elevation_m: null,
+      source: 'Offline / GEE Morphometry Unavailable',
+      fallback_used: true,
+    };
+  }
 }
