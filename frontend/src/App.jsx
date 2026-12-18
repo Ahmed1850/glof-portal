@@ -41,7 +41,7 @@ const LakeDossierModal = lazy(() => import('./components/LakeDossierModal'));
 const ThemeContext = createContext();
 
 function ThemeProvider({ children }) {
-  const [theme, setTheme] = useState('light');
+  const [theme, setTheme] = useState('dark');
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
     localStorage.setItem('glof-theme', theme);
@@ -63,7 +63,7 @@ const calculateRisk = (area, explicitRisk) => {
   return 'Low';
 };
 
-const RISK_COLOR = { High: '#FF3B30', Warning: '#FFB800', Medium: '#FFB800', Low: '#00A86B' };
+const RISK_COLOR = { High: '#FF1A3C', Warning: '#FF5E00', Medium: '#FFD000', Low: '#C6FF00' };
 
 const isUnknownName = (name) => {
   if (!name) return true;
@@ -596,22 +596,22 @@ function AppContent() {
   );
 
   const pal = {
-    appBg: '#F4F3EF',
-    panel: '#FFFFFF',
-    panelAlt: '#FAF9F6',
-    border: '#1A1C1E',
-    hi: '#141618',
-    mid: '#5C636A',
-    lo: '#787F87',
-    accent: '#0057FF',
-    signal: '#0057FF',
+    appBg: '#050505',
+    panel: '#0C0C0E',
+    panelAlt: '#141417',
+    border: '#222226',
+    hi: '#F2F0EA',
+    mid: '#7A7A85',
+    lo: '#4B4B52',
+    accent: '#C6FF00',
+    signal: '#E2E8F0',
   };
 
   const cardStyle = {
-    background: '#FFFFFF',
-    border: '1px solid #1A1C1E',
-    borderRadius: 10,
-    boxShadow: '4px 4px 0px rgba(26, 28, 30, 0.08)',
+    background: '#0C0C0E',
+    border: '1px solid #222226',
+    borderRadius: 2,
+    boxShadow: 'none',
   };
 
   const sectionTitle = {
@@ -1674,27 +1674,26 @@ function AppContent() {
           <div
             className="hud-frame"
             style={{
-              width: 40,
-              height: 40,
+              width: 38,
+              height: 38,
               flexShrink: 0,
-              borderRadius: 8,
-              background: '#0057FF',
-              border: '1px solid #1A1C1E',
-              boxShadow: '3px 3px 0 rgba(26,28,30,0.12)',
+              borderRadius: 2,
+              background: '#141417',
+              border: '1px solid #222226',
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'center',
             }}
           >
-            <IconMountain size={20} color="#FFFFFF" />
+            <IconMountain size={19} color="#C6FF00" />
           </div>
           {!sidebarCollapsed && (
             <div style={{ minWidth: 0 }}>
-              <h1 style={{ margin: 0, fontFamily: 'var(--font-display)', fontSize: 17, color: '#141618', fontWeight: 700, letterSpacing: '-0.02em' }}>
-                GLOF Atlas
+              <h1 style={{ margin: 0, fontFamily: 'var(--font-display)', fontSize: 15.5, color: '#F2F0EA', fontWeight: 800, letterSpacing: '0.08em', textTransform: 'uppercase' }}>
+                GLOF-SAR
               </h1>
-              <p style={{ margin: 0, fontFamily: 'var(--font-mono)', fontSize: 9, letterSpacing: '0.08em', color: '#0057FF', fontWeight: 600 }}>
-                ALPINE INSTRUMENT
+              <p style={{ margin: 0, fontFamily: 'var(--font-mono)', fontSize: 9, letterSpacing: '0.09em', color: '#C6FF00', fontWeight: 600 }}>
+                ORBITAL RECON CONSOLE
               </p>
             </div>
           )}
@@ -1748,21 +1747,21 @@ function AppContent() {
                         fontFamily: 'var(--font-display)',
                         fontWeight: active ? 700 : 500,
                         fontSize: 13.5,
-                        color: active ? '#FFFFFF' : '#141618',
-                        background: active ? '#0057FF' : 'transparent',
-                        border: active ? '1px solid #1A1C1E' : '1px solid transparent',
-                        boxShadow: active ? '3px 3px 0 rgba(26, 28, 30, 0.14)' : 'none',
+                        color: active ? '#050505' : '#F2F0EA',
+                        background: active ? '#C6FF00' : 'transparent',
+                        border: active ? '1px solid #C6FF00' : '1px solid transparent',
+                        boxShadow: 'none',
                       }}
                     >
-                      <Icon size={16} color={active ? '#FFFFFF' : '#5C636A'} />
+                      <Icon size={15} color={active ? '#050505' : '#7A7A85'} />
                       {!sidebarCollapsed && (
                         <span style={{ display: 'flex', flexDirection: 'column', minWidth: 0 }}>
-                          <span style={{ lineHeight: 1.2 }}>{item.navLabel}</span>
+                          <span style={{ lineHeight: 1.2, letterSpacing: '0.04em', textTransform: 'uppercase', fontSize: 12 }}>{item.navLabel}</span>
                           <span
                             style={{
-                              fontSize: 10,
+                              fontSize: 9.5,
                               fontFamily: 'var(--font-mono)',
-                              color: active ? 'rgba(255, 255, 255, 0.84)' : '#5C636A',
+                              color: active ? 'rgba(5, 5, 5, 0.78)' : '#7A7A85',
                               fontWeight: 500,
                             }}
                           >
@@ -1779,15 +1778,15 @@ function AppContent() {
         </nav>
 
         {!sidebarCollapsed && (
-          <div style={{ marginTop: 14, padding: 12, borderRadius: 8, background: '#FAF9F6', border: '1px solid #1A1C1E', boxShadow: '3px 3px 0 rgba(26,28,30,0.08)' }}>
+          <div className="hud-frame" style={{ marginTop: 14, padding: 12, borderRadius: 2, background: '#141417', border: '1px solid #222226' }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 4 }}>
-              <IconPulseDot color="#00A86B" />
-              <span style={{ fontFamily: 'var(--font-mono)', fontSize: 10, letterSpacing: '0.06em', color: '#00A86B', fontWeight: 700 }}>
-                SURVEILLANCE • OK
+              <IconPulseDot color="#C6FF00" />
+              <span style={{ fontFamily: 'var(--font-mono)', fontSize: 10, letterSpacing: '0.08em', color: '#C6FF00', fontWeight: 700 }}>
+                SAR LINK • LOCKED
               </span>
             </div>
-            <p style={{ margin: 0, fontSize: 12.5, color: '#141618', fontWeight: 700 }}>Gilgit-Baltistan</p>
-            <p className="tabular-nums" style={{ margin: '2px 0 0', fontSize: 10, color: '#5C636A' }}>
+            <p style={{ margin: 0, fontSize: 12, color: '#F2F0EA', fontWeight: 700, letterSpacing: '0.04em', textTransform: 'uppercase' }}>Gilgit-Baltistan</p>
+            <p className="tabular-nums" style={{ margin: '2px 0 0', fontSize: 10, color: '#7A7A85' }}>
               35.92°N · 74.31°E
             </p>
           </div>
