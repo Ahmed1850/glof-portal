@@ -41,7 +41,7 @@ const LakeDossierModal = lazy(() => import('./components/LakeDossierModal'));
 const ThemeContext = createContext();
 
 function ThemeProvider({ children }) {
-  const [theme, setTheme] = useState(() => localStorage.getItem('glof-theme') || 'light');
+  const [theme, setTheme] = useState(() => localStorage.getItem('glof-theme') || 'dark');
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
     localStorage.setItem('glof-theme', theme);
@@ -63,7 +63,7 @@ const calculateRisk = (area, explicitRisk) => {
   return 'Low';
 };
 
-const RISK_COLOR = { High: '#f0433a', Medium: '#f5a524', Low: '#2dd48e' };
+const RISK_COLOR = { High: '#EF4444', Warning: '#F97316', Medium: '#F59E0B', Low: '#10B981' };
 
 const isUnknownName = (name) => {
   if (!name) return true;
@@ -597,21 +597,22 @@ function AppContent() {
 
   const pal = {
     appBg: isDark ? '#060b13' : '#eef2f6',
-    panel: isDark ? '#0c1826' : '#ffffff',
-    panelAlt: isDark ? '#101d2c' : '#f6f9fb',
-    border: isDark ? 'rgba(103,232,249,0.14)' : '#dde5ec',
-    hi: isDark ? '#eaf4f8' : '#0c1826',
-    mid: isDark ? '#8ea3ba' : '#5b7690',
-    lo: isDark ? '#4c6079' : '#94a7ba',
-    accent: isDark ? '#5eead4' : '#0d9488',
-    signal: isDark ? '#38bdf8' : '#0284c7',
+    appBg: isDark ? '#0B0F19' : '#F1F5F9',
+    panel: isDark ? '#131B2E' : '#FFFFFF',
+    panelAlt: isDark ? '#19233A' : '#F8FAFC',
+    border: isDark ? '#1E293B' : '#CBD5E1',
+    hi: isDark ? '#F8FAFC' : '#0F172A',
+    mid: isDark ? '#94A3B8' : '#475569',
+    lo: isDark ? '#64748B' : '#64748B',
+    accent: isDark ? '#38BDF8' : '#0284C7',
+    signal: isDark ? '#38BDF8' : '#0284C7',
   };
 
   const cardStyle = {
     background: pal.panel,
     border: `1px solid ${pal.border}`,
-    borderRadius: 18,
-    boxShadow: isDark ? '0 4px 24px rgba(0,0,0,0.35)' : '0 4px 20px rgba(15,23,42,0.05)',
+    borderRadius: 14,
+    boxShadow: 'none',
   };
 
   const sectionTitle = {
@@ -787,13 +788,13 @@ function AppContent() {
             <div
               className="mono-label"
               style={{
-                background: isDark ? 'rgba(94,234,212,0.1)' : '#f0fdfa',
-                border: isDark ? '1px solid rgba(94,234,212,0.28)' : '1px solid #99f6e4',
-                padding: '8px 14px',
-                borderRadius: 10,
+                background: isDark ? 'rgba(56,189,248,0.12)' : 'rgba(2,132,199,0.10)',
+                border: isDark ? '1px solid rgba(56,189,248,0.35)' : '1px solid rgba(2,132,199,0.30)',
+                padding: '6px 12px',
+                borderRadius: 8,
                 color: pal.accent,
                 fontWeight: 700,
-                fontSize: 12,
+                fontSize: 11.5,
               }}
             >
               Total Lakes: {lakes.length}
@@ -1749,12 +1750,12 @@ function AppContent() {
                         fontFamily: 'var(--font-display)',
                         fontWeight: active ? 700 : 500,
                         fontSize: 13.5,
-                        color: active ? '#06131a' : '#8ea3ba',
-                        background: active ? 'linear-gradient(135deg,#5eead4,#38bdf8)' : 'transparent',
-                        boxShadow: active ? '0 4px 16px rgba(94,234,212,0.22)' : 'none',
+                        color: active ? '#0B0F19' : '#94A3B8',
+                        background: active ? '#38BDF8' : 'transparent',
+                        boxShadow: 'none',
                       }}
                     >
-                      <Icon size={16} color={active ? '#06131a' : '#8ea3ba'} />
+                      <Icon size={16} color={active ? '#0B0F19' : '#94A3B8'} />
                       {!sidebarCollapsed && (
                         <span style={{ display: 'flex', flexDirection: 'column', minWidth: 0 }}>
                           <span style={{ lineHeight: 1.2 }}>{item.navLabel}</span>
@@ -1762,7 +1763,7 @@ function AppContent() {
                             style={{
                               fontSize: 10,
                               fontFamily: 'var(--font-mono)',
-                              color: active ? 'rgba(6,19,26,0.72)' : '#5b7690',
+                              color: active ? 'rgba(11,15,25,0.78)' : '#64748B',
                               fontWeight: 600,
                             }}
                           >
@@ -1779,15 +1780,15 @@ function AppContent() {
         </nav>
 
         {!sidebarCollapsed && (
-          <div style={{ marginTop: 14, padding: 12, borderRadius: 12, background: '#0c1826', border: '1px solid rgba(103,232,249,0.14)' }}>
+          <div style={{ marginTop: 14, padding: 12, borderRadius: 10, background: '#131B2E', border: '1px solid #1E293B' }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 4 }}>
-              <IconPulseDot color="#2dd48e" />
-              <span style={{ fontFamily: 'var(--font-mono)', fontSize: 10, letterSpacing: '0.06em', color: '#2dd48e', fontWeight: 700 }}>
-                SYSTEM OPERATIONAL
+              <IconPulseDot color="#10B981" />
+              <span style={{ fontFamily: 'var(--font-mono)', fontSize: 10, letterSpacing: '0.06em', color: '#10B981', fontWeight: 700 }}>
+                ONLINE · SYNCED
               </span>
             </div>
-            <p style={{ margin: 0, fontSize: 12.5, color: '#f8fafc', fontWeight: 600 }}>Gilgit-Baltistan</p>
-            <p style={{ margin: '2px 0 0', fontFamily: 'var(--font-mono)', fontSize: 10, color: '#4c6079' }}>
+            <p style={{ margin: 0, fontSize: 12.5, color: '#F8FAFC', fontWeight: 600 }}>Gilgit-Baltistan</p>
+            <p className="tabular-nums" style={{ margin: '2px 0 0', fontSize: 10, color: '#94A3B8' }}>
               35.92°N · 74.31°E
             </p>
           </div>
