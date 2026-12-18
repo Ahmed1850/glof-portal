@@ -1,62 +1,47 @@
-@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&display=swap');
+@import url('https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&display=swap');
 
 :root {
-  /* Glacial Aurora & Sub-Zero Mission-Control Dark Default */
-  --bg-primary: #060b14;
-  --surface-card: rgba(14, 24, 42, 0.72);
-  --surface-elevated: rgba(18, 32, 56, 0.82);
-  --border-subtle: rgba(0, 240, 255, 0.16);
-  --border-deep: #002d4a;
-  --text-primary: #f8fafc;
-  --text-secondary: #94a3b8;
-  --text-muted: #64748b;
-  --accent-primary: #00f0ff;
-  --accent-soft: rgba(0, 240, 255, 0.14);
+  /* Swiss Alpine Cartographic Instrument — Editorial Light Mode */
+  --bg-primary: #f4f3ef;
+  --surface-card: #ffffff;
+  --surface-elevated: #faf9f6;
+  --border-subtle: #1a1c1e;
+  --border-soft: rgba(26, 28, 30, 0.16);
+  --shadow-hard: 4px 4px 0px rgba(26, 28, 30, 0.08);
+  --text-primary: #141618;
+  --text-secondary: #5c636a;
+  --text-muted: #787f87;
+  --accent-primary: #0057ff;
+  --accent-soft: rgba(0, 87, 255, 0.08);
 
-  /* Aurora & Hazard Status Colors */
-  --status-normal: #03ff9b;
-  --status-watch: #ff8c00;
-  --status-warning: #ff8c00;
-  --status-critical: #ff2d60;
+  /* Cartographic Status Accents */
+  --status-normal: #00a86b;
+  --status-watch: #ffb800;
+  --status-warning: #ffb800;
+  --status-critical: #ff3b30;
 
-  /* Gradients */
-  --grad-aurora: linear-gradient(135deg, #00f0ff 0%, #03ff9b 100%);
-  --grad-hazard: linear-gradient(135deg, #ff8c00 0%, #ff2d60 100%);
-
-  /* Legacy alias mapping */
-  --void: #060b14;
-  --panel: #0e182a;
-  --panel-alt: #13223b;
-  --panel-light: #f8fafc;
-  --panel-light-alt: #f1f5f9;
-  --line: rgba(0, 240, 255, 0.16);
-  --line-light: #cbd5e1;
-  --ice: #00f0ff;
-  --signal: #00f0ff;
-  --risk-high: #ff2d60;
-  --risk-medium: #ff8c00;
-  --risk-warning: #ff8c00;
-  --risk-low: #03ff9b;
-  --text-hi: #f8fafc;
-  --text-mid: #94a3b8;
-  --text-lo: #64748b;
+  /* Legacy aliases so all 9 views inherit the Swiss Alpine light system */
+  --void: #f4f3ef;
+  --panel: #ffffff;
+  --panel-alt: #faf9f6;
+  --panel-light: #f4f3ef;
+  --panel-light-alt: #eae8e1;
+  --line: #1a1c1e;
+  --line-light: rgba(26, 28, 30, 0.18);
+  --ice: #0057ff;
+  --signal: #0057ff;
+  --risk-high: #ff3b30;
+  --risk-medium: #ffb800;
+  --risk-warning: #ffb800;
+  --risk-low: #00a86b;
+  --text-hi: #141618;
+  --text-mid: #5c636a;
+  --text-lo: #787f87;
 
   /* Typography */
-  --font-body: 'Inter', system-ui, -apple-system, sans-serif;
-  --font-display: 'Inter', system-ui, -apple-system, sans-serif;
+  --font-display: 'Space Grotesk', system-ui, sans-serif;
+  --font-body: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
   --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
-}
-
-[data-theme='light'] {
-  --bg-primary: #f1f5f9;
-  --surface-card: #ffffff;
-  --surface-elevated: #f8fafc;
-  --border-subtle: #cbd5e1;
-  --text-primary: #0f172a;
-  --text-secondary: #475569;
-  --text-muted: #64748b;
-  --accent-primary: #0284c7;
-  --accent-soft: rgba(2, 132, 199, 0.12);
 }
 
 * {
@@ -67,7 +52,8 @@ html,
 body {
   max-width: 100%;
   overflow-x: hidden;
-  background: var(--bg-primary);
+  background-color: var(--bg-primary);
+  background-image: url("data:image/svg+xml,%3Csvg width='320' height='320' viewBox='0 0 320 320' xmlns='http://www.w3.org/2000/svg'%3E%3Cg fill='none' stroke='%231A1C1E' stroke-width='1' stroke-opacity='0.045'%3E%3Cpath d='M-20 80 C60 40, 120 130, 220 90 S340 40, 360 70'/%3E%3Cpath d='M-20 130 C70 90, 130 180, 230 140 S330 90, 360 120'/%3E%3Cpath d='M-20 180 C60 145, 140 225, 240 185 S320 140, 360 170'/%3E%3Cpath d='M-20 235 C80 200, 140 275, 240 235 S330 195, 360 225'/%3E%3Cpath d='M40 -20 C90 50, 20 140, 80 220 S160 320, 140 350'/%3E%3Cpath d='M180 -20 C240 60, 170 150, 220 230 S290 310, 280 350'/%3E%3C/g%3E%3C/svg%3E");
   color: var(--text-primary);
 }
 
@@ -91,11 +77,11 @@ body {
   background: transparent;
 }
 ::-webkit-scrollbar-thumb {
-  background: rgba(148, 163, 184, 0.28);
+  background: rgba(26, 28, 30, 0.22);
   border-radius: 999px;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(56, 189, 248, 0.5);
+  background: #0057ff;
 }
 
 @keyframes hud-pulse {
@@ -105,8 +91,8 @@ body {
     transform: scale(1);
   }
   50% {
-    opacity: 0.35;
-    transform: scale(1.45);
+    opacity: 0.28;
+    transform: scale(1.55);
   }
 }
 
@@ -128,13 +114,13 @@ body {
 .skeleton-shimmer {
   background: linear-gradient(
     90deg,
-    rgba(148, 163, 184, 0.08) 25%,
-    rgba(148, 163, 184, 0.18) 50%,
-    rgba(148, 163, 184, 0.08) 75%
+    rgba(26, 28, 30, 0.05) 25%,
+    rgba(26, 28, 30, 0.12) 50%,
+    rgba(26, 28, 30, 0.05) 75%
   );
   background-size: 200% 100%;
   animation: skeleton-shimmer 1.4s ease-in-out infinite;
-  border-radius: 8px;
+  border-radius: 6px;
 }
 
 html {
@@ -155,14 +141,16 @@ html {
 }
 
 .btn-3d {
-  transition: transform 0.14s ease, background-color 0.14s ease, border-color 0.14s ease,
-    color 0.14s ease;
+  transition: transform 0.12s ease, background-color 0.12s ease, border-color 0.12s ease,
+    box-shadow 0.12s ease;
 }
 .btn-3d:hover {
-  transform: translateY(-1px);
+  transform: translate(-1px, -1px);
+  box-shadow: 3px 3px 0px rgba(26, 28, 30, 0.14);
 }
 .btn-3d:active {
-  transform: translateY(0);
+  transform: translate(0, 0);
+  box-shadow: none;
 }
 
 .input-3d {
@@ -170,62 +158,18 @@ html {
 }
 .input-3d:focus {
   outline: none;
-  border-color: var(--accent-primary) !important;
-  box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.22);
+  border-color: #0057ff !important;
+  box-shadow: 0 0 0 2px rgba(0, 87, 255, 0.18);
 }
 
-/* Subtle clean frame (no heavy decorative clutter) */
 .hud-frame {
   position: relative;
 }
 
-@keyframes aurora-ticker {
-  0% {
-    transform: translateX(0);
-  }
-  100% {
-    transform: translateX(-50%);
-  }
-}
-
-.aurora-ticker-bar {
-  overflow: hidden;
-  white-space: nowrap;
-  position: relative;
-  border-bottom: 1px solid rgba(0, 240, 255, 0.14);
-  background: linear-gradient(90deg, rgba(6, 11, 20, 0.96), rgba(14, 24, 42, 0.92), rgba(6, 11, 20, 0.96));
-}
-
-.aurora-ticker-track {
-  display: inline-flex;
-  align-items: center;
-  gap: 28px;
-  padding: 5px 16px;
-  animation: aurora-ticker 36s linear infinite;
-}
-
-.aurora-ticker-bar:hover .aurora-ticker-track {
-  animation-play-state: paused;
-}
-
-.aurora-glow-cyan {
-  box-shadow: 0 0 18px rgba(0, 240, 255, 0.22);
-}
-
-.aurora-glow-crimson {
-  box-shadow: 0 0 18px rgba(255, 45, 96, 0.38);
-}
-
 .glass-panel {
-  background: rgba(14, 24, 42, 0.72);
-  backdrop-filter: blur(18px);
-  -webkit-backdrop-filter: blur(18px);
-  border: 1px solid rgba(0, 240, 255, 0.18);
-}
-
-[data-theme='light'] .glass-panel {
-  background: rgba(255, 255, 255, 0.88);
-  border: 1px solid var(--border-subtle);
+  background: #ffffff;
+  border: 1px solid #1a1c1e;
+  box-shadow: 4px 4px 0px rgba(26, 28, 30, 0.08);
 }
 
 .mono-label {
@@ -235,7 +179,7 @@ html {
   text-transform: uppercase;
 }
 
-/* Leaflet Risk Markers — Pulsing ring strictly for Critical alerts */
+/* Leaflet Cartographic Markers — Ink-ripple pulse strictly for Critical lakes */
 .marker-3d-container {
   position: relative;
   width: 44px;
@@ -263,46 +207,37 @@ html {
   height: 14px;
   border-radius: 50%;
   z-index: 2;
-  border: 2px solid rgba(248, 250, 252, 0.92);
+  border: 2px solid #ffffff;
+  box-shadow: 0 0 0 1px #1a1c1e;
 }
 
 .leaflet-popup-content-wrapper {
-  border-radius: 12px !important;
+  border-radius: 8px !important;
   font-family: var(--font-body) !important;
-  background: #131b2e !important;
-  color: #f8fafc !important;
-  border: 1px solid #1e293b !important;
+  background: #ffffff !important;
+  color: #141618 !important;
+  border: 1px solid #1a1c1e !important;
+  box-shadow: 4px 4px 0px rgba(26, 28, 30, 0.12) !important;
 }
 .leaflet-popup-tip {
-  background: #131b2e !important;
-}
-
-[data-theme='light'] .leaflet-popup-content-wrapper {
-  background: #ffffff !important;
-  color: #0f172a !important;
-  border: 1px solid #cbd5e1 !important;
-}
-[data-theme='light'] .leaflet-popup-tip {
   background: #ffffff !important;
 }
 
-/* Mission-Control Full-Viewport Shell */
+/* Swiss Alpine Light Shell */
 .app-shell {
   display: flex;
   min-height: 100vh;
   width: 100%;
   max-width: 100vw;
   overflow-x: hidden;
-  background: var(--bg-primary);
+  background: transparent;
 }
 
 .app-sidebar {
   width: 268px;
   flex-shrink: 0;
   order: -1;
-  background: linear-gradient(180deg, rgba(6, 11, 20, 0.96) 0%, rgba(14, 24, 42, 0.92) 100%);
-  backdrop-filter: blur(18px);
-  -webkit-backdrop-filter: blur(18px);
+  background: #ffffff;
   padding: 16px 12px;
   display: flex;
   flex-direction: column;
@@ -310,14 +245,9 @@ html {
   top: 0;
   height: 100vh;
   overflow-y: auto;
-  border-right: 1px solid rgba(0, 240, 255, 0.16);
+  border-right: 1px solid #1a1c1e;
   z-index: 1250;
   transition: width 0.2s ease, padding 0.2s ease;
-}
-
-[data-theme='light'] .app-sidebar {
-  background: #ffffff;
-  border-right: 1px solid #cbd5e1;
 }
 
 .app-sidebar.collapsed {
@@ -341,7 +271,7 @@ html {
 
 .app-header {
   min-height: 56px;
-  padding: 8px 20px;
+  padding: 10px 20px;
   display: flex;
   justify-content: space-between;
   align-items: center;
@@ -360,18 +290,17 @@ html {
 
 .app-main {
   flex: 1;
-  padding: 16px 20px;
+  padding: 18px 22px;
   overflow-y: auto;
   min-width: 0;
 }
 
-/* Right Slide-Over Inspector Drawer (360px Desktop, Bottom Sheet Mobile) */
+/* Right Slide-Over Inspector Drawer */
 .inspector-backdrop {
   position: fixed;
   inset: 0;
-  background: rgba(11, 15, 25, 0.45);
+  background: rgba(20, 22, 24, 0.28);
   z-index: 1340;
-  backdrop-filter: blur(2px);
 }
 
 .inspector-drawer {
@@ -382,18 +311,12 @@ html {
   width: 360px;
   max-width: 100vw;
   z-index: 1350;
-  background: rgba(19, 27, 46, 0.96);
-  backdrop-filter: blur(18px);
-  -webkit-backdrop-filter: blur(18px);
-  border-left: 1px solid var(--border-subtle);
+  background: #ffffff;
+  border-left: 1px solid #1a1c1e;
+  box-shadow: -4px 0 0 rgba(26, 28, 30, 0.06);
   display: flex;
   flex-direction: column;
   overflow: hidden;
-}
-
-[data-theme='light'] .inspector-drawer {
-  background: rgba(255, 255, 255, 0.98);
-  border-left: 1px solid #cbd5e1;
 }
 
 /* Grids */
@@ -454,8 +377,7 @@ html {
     display: block;
     position: fixed;
     inset: 0;
-    background: rgba(11, 15, 25, 0.65);
-    backdrop-filter: blur(3px);
+    background: rgba(20, 22, 24, 0.35);
     z-index: 1240;
   }
 
@@ -491,8 +413,8 @@ html {
     width: 100vw;
     max-height: 76vh;
     border-left: none;
-    border-top: 1px solid var(--border-subtle);
-    border-radius: 18px 18px 0 0;
+    border-top: 1px solid #1a1c1e;
+    border-radius: 14px 14px 0 0;
   }
 }
 
