@@ -63,7 +63,7 @@ const calculateRisk = (area, explicitRisk) => {
   return 'Low';
 };
 
-const RISK_COLOR = { High: '#EF4444', Warning: '#F97316', Medium: '#F59E0B', Low: '#10B981' };
+const RISK_COLOR = { High: '#FF2D60', Warning: '#FF8C00', Medium: '#FF8C00', Low: '#03FF9B' };
 
 const isUnknownName = (name) => {
   if (!name) return true;
@@ -597,22 +597,23 @@ function AppContent() {
 
   const pal = {
     appBg: isDark ? '#060b13' : '#eef2f6',
-    appBg: isDark ? '#0B0F19' : '#F1F5F9',
-    panel: isDark ? '#131B2E' : '#FFFFFF',
-    panelAlt: isDark ? '#19233A' : '#F8FAFC',
-    border: isDark ? '#1E293B' : '#CBD5E1',
+    appBg: isDark ? '#060B14' : '#F1F5F9',
+    panel: isDark ? 'rgba(14, 24, 42, 0.78)' : '#FFFFFF',
+    panelAlt: isDark ? 'rgba(19, 34, 59, 0.86)' : '#F8FAFC',
+    border: isDark ? 'rgba(0, 240, 255, 0.18)' : '#CBD5E1',
     hi: isDark ? '#F8FAFC' : '#0F172A',
     mid: isDark ? '#94A3B8' : '#475569',
     lo: isDark ? '#64748B' : '#64748B',
-    accent: isDark ? '#38BDF8' : '#0284C7',
-    signal: isDark ? '#38BDF8' : '#0284C7',
+    accent: isDark ? '#00F0FF' : '#0284C7',
+    signal: isDark ? '#00F0FF' : '#0284C7',
   };
 
   const cardStyle = {
     background: pal.panel,
     border: `1px solid ${pal.border}`,
     borderRadius: 14,
-    boxShadow: 'none',
+    backdropFilter: isDark ? 'blur(16px)' : 'none',
+    boxShadow: isDark ? '0 0 24px rgba(0, 45, 74, 0.45)' : '0 2px 10px rgba(15, 23, 42, 0.05)',
   };
 
   const sectionTitle = {
@@ -1691,11 +1692,11 @@ function AppContent() {
           </div>
           {!sidebarCollapsed && (
             <div style={{ minWidth: 0 }}>
-              <h1 style={{ margin: 0, fontFamily: 'var(--font-display)', fontSize: 16.5, color: '#f8fafc', fontWeight: 700 }}>
-                GLOF Portal
+              <h1 style={{ margin: 0, fontFamily: 'var(--font-display)', fontSize: 16.5, color: '#F8FAFC', fontWeight: 800, letterSpacing: '0.02em' }}>
+                GLOF-EYE
               </h1>
-              <p style={{ margin: 0, fontFamily: 'var(--font-mono)', fontSize: 9.5, letterSpacing: '0.08em', color: '#5eead4', fontWeight: 600 }}>
-                GIS RISK INTELLIGENCE
+              <p style={{ margin: 0, fontFamily: 'var(--font-mono)', fontSize: 9, letterSpacing: '0.09em', color: '#00F0FF', fontWeight: 600 }}>
+                GLACIAL EARLY WARNING
               </p>
             </div>
           )}
@@ -1750,12 +1751,12 @@ function AppContent() {
                         fontFamily: 'var(--font-display)',
                         fontWeight: active ? 700 : 500,
                         fontSize: 13.5,
-                        color: active ? '#0B0F19' : '#94A3B8',
-                        background: active ? '#38BDF8' : 'transparent',
-                        boxShadow: 'none',
+                        color: active ? '#060B14' : '#94A3B8',
+                        background: active ? 'linear-gradient(135deg, #00F0FF, #03FF9B)' : 'transparent',
+                        boxShadow: active ? '0 0 18px rgba(0, 240, 255, 0.28)' : 'none',
                       }}
                     >
-                      <Icon size={16} color={active ? '#0B0F19' : '#94A3B8'} />
+                      <Icon size={16} color={active ? '#060B14' : '#94A3B8'} />
                       {!sidebarCollapsed && (
                         <span style={{ display: 'flex', flexDirection: 'column', minWidth: 0 }}>
                           <span style={{ lineHeight: 1.2 }}>{item.navLabel}</span>
@@ -1763,7 +1764,7 @@ function AppContent() {
                             style={{
                               fontSize: 10,
                               fontFamily: 'var(--font-mono)',
-                              color: active ? 'rgba(11,15,25,0.78)' : '#64748B',
+                              color: active ? 'rgba(6, 11, 20, 0.78)' : '#64748B',
                               fontWeight: 600,
                             }}
                           >
@@ -1780,11 +1781,11 @@ function AppContent() {
         </nav>
 
         {!sidebarCollapsed && (
-          <div style={{ marginTop: 14, padding: 12, borderRadius: 10, background: '#131B2E', border: '1px solid #1E293B' }}>
+          <div style={{ marginTop: 14, padding: 12, borderRadius: 10, background: 'rgba(14, 24, 42, 0.85)', border: '1px solid rgba(0, 240, 255, 0.2)' }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 4 }}>
-              <IconPulseDot color="#10B981" />
-              <span style={{ fontFamily: 'var(--font-mono)', fontSize: 10, letterSpacing: '0.06em', color: '#10B981', fontWeight: 700 }}>
-                ONLINE · SYNCED
+              <IconPulseDot color="#03FF9B" />
+              <span style={{ fontFamily: 'var(--font-mono)', fontSize: 10, letterSpacing: '0.06em', color: '#03FF9B', fontWeight: 700 }}>
+                SURVEILLANCE • ACTIVE
               </span>
             </div>
             <p style={{ margin: 0, fontSize: 12.5, color: '#F8FAFC', fontWeight: 600 }}>Gilgit-Baltistan</p>

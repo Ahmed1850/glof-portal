@@ -1,37 +1,42 @@
 @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&display=swap');
 
 :root {
-  /* Mission-Control Dark Mode Default */
-  --bg-primary: #0b0f19;
-  --surface-card: #131b2e;
-  --surface-elevated: #19233a;
-  --border-subtle: #1e293b;
+  /* Glacial Aurora & Sub-Zero Mission-Control Dark Default */
+  --bg-primary: #060b14;
+  --surface-card: rgba(14, 24, 42, 0.72);
+  --surface-elevated: rgba(18, 32, 56, 0.82);
+  --border-subtle: rgba(0, 240, 255, 0.16);
+  --border-deep: #002d4a;
   --text-primary: #f8fafc;
   --text-secondary: #94a3b8;
   --text-muted: #64748b;
-  --accent-primary: #38bdf8;
-  --accent-soft: rgba(56, 189, 248, 0.14);
+  --accent-primary: #00f0ff;
+  --accent-soft: rgba(0, 240, 255, 0.14);
 
-  /* Status Colors (WCAG AA on dark/light pills) */
-  --status-normal: #10b981;
-  --status-watch: #f59e0b;
-  --status-warning: #f97316;
-  --status-critical: #ef4444;
+  /* Aurora & Hazard Status Colors */
+  --status-normal: #03ff9b;
+  --status-watch: #ff8c00;
+  --status-warning: #ff8c00;
+  --status-critical: #ff2d60;
 
-  /* Legacy alias mapping so existing views inherit the new design system seamlessly */
-  --void: #0b0f19;
-  --panel: #131b2e;
-  --panel-alt: #19233a;
+  /* Gradients */
+  --grad-aurora: linear-gradient(135deg, #00f0ff 0%, #03ff9b 100%);
+  --grad-hazard: linear-gradient(135deg, #ff8c00 0%, #ff2d60 100%);
+
+  /* Legacy alias mapping */
+  --void: #060b14;
+  --panel: #0e182a;
+  --panel-alt: #13223b;
   --panel-light: #f8fafc;
   --panel-light-alt: #f1f5f9;
-  --line: #1e293b;
+  --line: rgba(0, 240, 255, 0.16);
   --line-light: #cbd5e1;
-  --ice: #38bdf8;
-  --signal: #38bdf8;
-  --risk-high: #ef4444;
-  --risk-medium: #f59e0b;
-  --risk-warning: #f97316;
-  --risk-low: #10b981;
+  --ice: #00f0ff;
+  --signal: #00f0ff;
+  --risk-high: #ff2d60;
+  --risk-medium: #ff8c00;
+  --risk-warning: #ff8c00;
+  --risk-low: #03ff9b;
   --text-hi: #f8fafc;
   --text-mid: #94a3b8;
   --text-lo: #64748b;
@@ -174,11 +179,48 @@ html {
   position: relative;
 }
 
+@keyframes aurora-ticker {
+  0% {
+    transform: translateX(0);
+  }
+  100% {
+    transform: translateX(-50%);
+  }
+}
+
+.aurora-ticker-bar {
+  overflow: hidden;
+  white-space: nowrap;
+  position: relative;
+  border-bottom: 1px solid rgba(0, 240, 255, 0.14);
+  background: linear-gradient(90deg, rgba(6, 11, 20, 0.96), rgba(14, 24, 42, 0.92), rgba(6, 11, 20, 0.96));
+}
+
+.aurora-ticker-track {
+  display: inline-flex;
+  align-items: center;
+  gap: 28px;
+  padding: 5px 16px;
+  animation: aurora-ticker 36s linear infinite;
+}
+
+.aurora-ticker-bar:hover .aurora-ticker-track {
+  animation-play-state: paused;
+}
+
+.aurora-glow-cyan {
+  box-shadow: 0 0 18px rgba(0, 240, 255, 0.22);
+}
+
+.aurora-glow-crimson {
+  box-shadow: 0 0 18px rgba(255, 45, 96, 0.38);
+}
+
 .glass-panel {
-  background: rgba(19, 27, 46, 0.82);
-  backdrop-filter: blur(14px);
-  -webkit-backdrop-filter: blur(14px);
-  border: 1px solid var(--border-subtle);
+  background: rgba(14, 24, 42, 0.72);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  border: 1px solid rgba(0, 240, 255, 0.18);
 }
 
 [data-theme='light'] .glass-panel {
@@ -258,9 +300,9 @@ html {
   width: 268px;
   flex-shrink: 0;
   order: -1;
-  background: rgba(11, 15, 25, 0.96);
-  backdrop-filter: blur(16px);
-  -webkit-backdrop-filter: blur(16px);
+  background: linear-gradient(180deg, rgba(6, 11, 20, 0.96) 0%, rgba(14, 24, 42, 0.92) 100%);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
   padding: 16px 12px;
   display: flex;
   flex-direction: column;
@@ -268,7 +310,7 @@ html {
   top: 0;
   height: 100vh;
   overflow-y: auto;
-  border-right: 1px solid var(--border-subtle);
+  border-right: 1px solid rgba(0, 240, 255, 0.16);
   z-index: 1250;
   transition: width 0.2s ease, padding 0.2s ease;
 }
