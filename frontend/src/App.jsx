@@ -166,10 +166,10 @@ const TAB_ITEMS = [
   {
     id: 'guide-science',
     group: 'DOCUMENTATION',
-    navLabel: 'Guide & Science',
-    subtitle: 'Manual · Formulas',
-    headerTitle: 'GLOF-EYE System Guide & Science',
-    eyebrow: '10 · Technical Manual & Glossary',
+    navLabel: 'Start Here & Guide',
+    subtitle: 'Plain-English Manual',
+    headerTitle: 'Start Here — Plain-English Guide',
+    eyebrow: '07 // BEGINNER MANUAL',
     Icon: IconLayers,
   },
 ];
