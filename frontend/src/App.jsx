@@ -63,7 +63,7 @@ const calculateRisk = (area, explicitRisk) => {
   return 'Low';
 };
 
-const RISK_COLOR = { High: '#FF1A3C', Warning: '#FF5E00', Medium: '#FFD000', Low: '#C6FF00' };
+const RISK_COLOR = { High: '#FF1A3C', Warning: '#FF5E00', Medium: '#0088FF', Low: '#C6FF00' };
 
 const isUnknownName = (name) => {
   if (!name) return true;
@@ -603,8 +603,8 @@ function AppContent() {
     hi: '#F2F0EA',
     mid: '#7A7A85',
     lo: '#4B4B52',
-    accent: '#C6FF00',
-    signal: '#E2E8F0',
+    accent: '#0088FF',
+    signal: '#0088FF',
   };
 
   const cardStyle = {
@@ -1747,13 +1747,13 @@ function AppContent() {
                         fontFamily: 'var(--font-display)',
                         fontWeight: active ? 700 : 500,
                         fontSize: 13.5,
-                        color: active ? '#050505' : '#F2F0EA',
-                        background: active ? '#C6FF00' : 'transparent',
-                        border: active ? '1px solid #C6FF00' : '1px solid transparent',
+                        color: active ? '#F2F0EA' : '#F2F0EA',
+                        background: active ? '#0088FF' : 'transparent',
+                        border: active ? '1px solid #0088FF' : '1px solid transparent',
                         boxShadow: 'none',
                       }}
                     >
-                      <Icon size={15} color={active ? '#050505' : '#7A7A85'} />
+                      <Icon size={15} color={active ? '#F2F0EA' : '#7A7A85'} />
                       {!sidebarCollapsed && (
                         <span style={{ display: 'flex', flexDirection: 'column', minWidth: 0 }}>
                           <span style={{ lineHeight: 1.2, letterSpacing: '0.04em', textTransform: 'uppercase', fontSize: 12 }}>{item.navLabel}</span>
@@ -1761,7 +1761,7 @@ function AppContent() {
                             style={{
                               fontSize: 9.5,
                               fontFamily: 'var(--font-mono)',
-                              color: active ? 'rgba(5, 5, 5, 0.78)' : '#7A7A85',
+                              color: active ? 'rgba(242, 240, 234, 0.85)' : '#7A7A85',
                               fontWeight: 500,
                             }}
                           >

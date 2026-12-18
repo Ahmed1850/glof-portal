@@ -6,16 +6,16 @@
   --surface-card: rgba(12, 12, 14, 0.94);
   --surface-elevated: #141417;
   --border-subtle: #222226;
-  --border-active: #c6ff00;
+  --border-active: #0088ff;
   --text-primary: #f2f0ea;
   --text-secondary: #7a7a85;
   --text-muted: #4b4b52;
-  --accent-primary: #c6ff00;
-  --accent-soft: rgba(198, 255, 0, 0.1);
+  --accent-primary: #0088ff;
+  --accent-soft: rgba(0, 136, 255, 0.14);
 
   /* Thermal & Tactical Status Colors */
   --status-normal: #c6ff00;
-  --status-watch: #ffd000;
+  --status-watch: #0088ff;
   --status-warning: #ff5e00;
   --status-critical: #ff1a3c;
   --hydro-vector: #e2e8f0;
@@ -28,11 +28,11 @@
   --panel-light-alt: #141417;
   --line: #222226;
   --line-light: #222226;
-  --ice: #c6ff00;
-  --signal: #e2e8f0;
+  --ice: #0088ff;
+  --signal: #0088ff;
   --risk-high: #ff1a3c;
-  --risk-medium: #ff5e00;
-  --risk-warning: #ffd000;
+  --risk-medium: #0088ff;
+  --risk-warning: #ff5e00;
   --risk-low: #c6ff00;
   --text-hi: #f2f0ea;
   --text-mid: #7a7a85;
@@ -148,7 +148,7 @@ html {
   border-radius: 2px !important;
 }
 .btn-3d:hover {
-  border-color: #c6ff00 !important;
+  border-color: #0088ff !important;
 }
 .btn-3d:active {
   transform: translateY(1px);
@@ -160,7 +160,7 @@ html {
 }
 .input-3d:focus {
   outline: none;
-  border-color: #c6ff00 !important;
+  border-color: #0088ff !important;
 }
 
 /* Precision L-Bracket Corner Ticks on Active Panels */
@@ -178,14 +178,14 @@ html {
 .hud-frame::before {
   top: -1px;
   left: -1px;
-  border-top: 2px solid #c6ff00;
-  border-left: 2px solid #c6ff00;
+  border-top: 2px solid #0088ff;
+  border-left: 2px solid #0088ff;
 }
 .hud-frame::after {
   bottom: -1px;
   right: -1px;
-  border-bottom: 2px solid #c6ff00;
-  border-right: 2px solid #c6ff00;
+  border-bottom: 2px solid #0088ff;
+  border-right: 2px solid #0088ff;
 }
 
 .glass-panel {
@@ -333,7 +333,7 @@ html {
   max-width: 100vw;
   z-index: 1350;
   background: #0c0c0e;
-  border-left: 1px solid #222226;
+  border-left: 2px solid #0088ff;
   display: flex;
   flex-direction: column;
   overflow: hidden;
