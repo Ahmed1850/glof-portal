@@ -596,7 +596,6 @@ function AppContent() {
   );
 
   const pal = {
-    appBg: isDark ? '#060b13' : '#eef2f6',
     appBg: '#F4F3EF',
     panel: '#FFFFFF',
     panelAlt: '#FAF9F6',
@@ -1012,7 +1011,6 @@ function AppContent() {
                       }}
                       style={{
                         width: '100%',
-                        border: 'none',
                         textAlign: 'left',
                         display: 'flex',
                         justifyContent: 'space-between',
@@ -1739,7 +1737,6 @@ function AppContent() {
                       }}
                       style={{
                         width: '100%',
-                        border: 'none',
                         textAlign: 'left',
                         display: 'flex',
                         alignItems: 'center',

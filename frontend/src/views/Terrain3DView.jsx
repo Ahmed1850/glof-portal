@@ -14,6 +14,13 @@ const BASEMAP_MODES = [
   {
     id: 'imagery',
     arcgisStyle: 'arcgis/imagery',
+    label: 'Google Hybrid 3D',
+    url: 'https://mt1.google.com/vt/lyrs=s,h&x={x}&y={y}&z={z}',
+    attribution: 'Imagery © Google · Terrain AWS Terrarium DEM',
+  },
+  {
+    id: 'esri-imagery',
+    arcgisStyle: 'arcgis/imagery',
     label: 'Esri World Imagery',
     url: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
     attribution: 'Powered by Esri · Esri, Maxar, Earthstar Geographics',
