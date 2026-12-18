@@ -63,7 +63,7 @@ const calculateRisk = (area, explicitRisk) => {
   return 'Low';
 };
 
-const RISK_COLOR = { High: '#FF1A3C', Warning: '#FF5E00', Medium: '#0088FF', Low: '#C6FF00' };
+const RISK_COLOR = { High: '#FF1A3C', Warning: '#FF5E00', Medium: '#0088FF', Low: '#00C896' };
 
 const isUnknownName = (name) => {
   if (!name) return true;
@@ -400,6 +400,13 @@ function AppContent() {
   const [providersData, setProvidersData] = useState(null);
   const [providersLoading, setProvidersLoading] = useState(false);
   const [providersError, setProvidersError] = useState(null);
+  const [scrollProgress, setScrollProgress] = useState(0);
+
+  const handleMainScroll = useCallback((e) => {
+    const el = e.currentTarget;
+    const max = el.scrollHeight - el.clientHeight;
+    setScrollProgress(max > 0 ? Math.min(100, Math.max(0, (el.scrollTop / max) * 100)) : 0);
+  }, []);
 
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [paletteQuery, setPaletteQuery] = useState('');
@@ -1464,7 +1471,7 @@ function AppContent() {
           </div>
         )}
 
-        <main className="app-main">
+        <main className="app-main" onScroll={handleMainScroll}>
           <ViewErrorBoundary key={activeTab} pal={pal} onResetHome={() => setActiveTab('command')}>
             <Suspense fallback={<ViewSkeleton pal={pal} />}>
             {(() => {
@@ -1661,9 +1668,13 @@ function AppContent() {
 
       {/* Collapsible Glassmorphic Sidebar */}
       <aside className={`app-sidebar ${mobileNavOpen ? 'open' : ''} ${sidebarCollapsed ? 'collapsed' : ''}`}>
+        <div className="sidebar-scroll-rail" aria-hidden="true">
+          <div className="sidebar-scroll-rail-fill" style={{ height: `${Math.max(4, scrollProgress)}%` }} />
+        </div>
         <div
           style={{
-            marginBottom: 20,
+            marginBottom: 16,
+            flexShrink: 0,
             display: 'flex',
             alignItems: 'center',
             justifyContent: sidebarCollapsed ? 'center' : 'flex-start',
@@ -1685,21 +1696,21 @@ function AppContent() {
               justifyContent: 'center',
             }}
           >
-            <IconMountain size={19} color="#C6FF00" />
+            <IconMountain size={19} color="#0088FF" />
           </div>
           {!sidebarCollapsed && (
             <div style={{ minWidth: 0 }}>
               <h1 style={{ margin: 0, fontFamily: 'var(--font-display)', fontSize: 15.5, color: '#F2F0EA', fontWeight: 800, letterSpacing: '0.08em', textTransform: 'uppercase' }}>
-                GLOF-SAR
+                GLOF-EYE
               </h1>
-              <p style={{ margin: 0, fontFamily: 'var(--font-mono)', fontSize: 9, letterSpacing: '0.09em', color: '#C6FF00', fontWeight: 600 }}>
+              <p style={{ margin: 0, fontFamily: 'var(--font-mono)', fontSize: 9, letterSpacing: '0.09em', color: '#38BDF8', fontWeight: 600 }}>
                 ORBITAL RECON CONSOLE
               </p>
             </div>
           )}
         </div>
 
-        <nav aria-label="Primary 9-tab navigation" style={{ display: 'flex', flexDirection: 'column', gap: 12, flex: 1 }}>
+        <nav aria-label="Primary 9-tab navigation" style={{ display: 'flex', flexDirection: 'column', gap: 12, flex: 1, minHeight: 0, overflowY: 'auto', paddingRight: 2 }}>
           {TAB_GROUPS.map((group) => {
             const items = TAB_ITEMS.filter((t) => t.group === group);
             return (
@@ -1778,11 +1789,11 @@ function AppContent() {
         </nav>
 
         {!sidebarCollapsed && (
-          <div className="hud-frame" style={{ marginTop: 14, padding: 12, borderRadius: 2, background: '#141417', border: '1px solid #222226' }}>
+          <div className="hud-frame" style={{ marginTop: 12, flexShrink: 0, padding: 12, borderRadius: 2, background: '#141417', border: '1px solid #222226' }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 4 }}>
-              <IconPulseDot color="#C6FF00" />
-              <span style={{ fontFamily: 'var(--font-mono)', fontSize: 10, letterSpacing: '0.08em', color: '#C6FF00', fontWeight: 700 }}>
-                SAR LINK • LOCKED
+              <IconPulseDot color="#00C896" />
+              <span style={{ fontFamily: 'var(--font-mono)', fontSize: 10, letterSpacing: '0.08em', color: '#00C896', fontWeight: 700 }}>
+                QGIS / OGC • SYNCED
               </span>
             </div>
             <p style={{ margin: 0, fontSize: 12, color: '#F2F0EA', fontWeight: 700, letterSpacing: '0.04em', textTransform: 'uppercase' }}>Gilgit-Baltistan</p>
