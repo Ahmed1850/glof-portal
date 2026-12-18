@@ -36,6 +36,7 @@ const TriggerWatchView = lazy(() => import('./views/TriggerWatchView'));
 const BasinCascadeView = lazy(() => import('./views/BasinCascadeView'));
 const KashGlofView = lazy(() => import('./views/KashGlofView'));
 const GisExchangeHubView = lazy(() => import('./views/GisExchangeHubView'));
+const GuideScienceView = lazy(() => import('./views/GuideScienceView'));
 const LakeDossierModal = lazy(() => import('./components/LakeDossierModal'));
 
 const ThemeContext = createContext();
@@ -78,7 +79,7 @@ const isUnknownName = (name) => {
   );
 };
 
-const TAB_GROUPS = ['SURVEILLANCE', 'MODELING & SCIENCE', 'EXCHANGE'];
+const TAB_GROUPS = ['SURVEILLANCE', 'MODELING & SCIENCE', 'EXCHANGE', 'DOCUMENTATION'];
 
 const TAB_ITEMS = [
   {
@@ -161,6 +162,15 @@ const TAB_ITEMS = [
     headerTitle: 'QGIS & OGC Data Exchange Hub',
     eyebrow: '09 · WFS / WMS / XYZ / .qlr',
     Icon: IconGlobe,
+  },
+  {
+    id: 'guide-science',
+    group: 'DOCUMENTATION',
+    navLabel: 'Guide & Science',
+    subtitle: 'Manual · Formulas',
+    headerTitle: 'GLOF-EYE System Guide & Science',
+    eyebrow: '10 · Technical Manual & Glossary',
+    Icon: IconLayers,
   },
 ];
 
@@ -1640,6 +1650,10 @@ function AppContent() {
                       eyebrow={eyebrow}
                       calculateRisk={calculateRisk}
                     />
+                  )}
+
+                  {activeTab === 'guide-science' && (
+                    <GuideScienceView onNavigateTab={setActiveTab} />
                   )}
                 </>
               );
