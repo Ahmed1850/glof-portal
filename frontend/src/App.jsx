@@ -1826,7 +1826,12 @@ function AppContent() {
           activeTab={activeTab}
           activeTabLabel={activeMeta?.navLabel || activeMeta?.title || activeTab}
           selectedLake={selectedLake}
-          kpis={{ total_lakes: lakes.length, high_risk: highRiskCount }}
+          kpis={{
+            total_lakes: Array.isArray(lakes) ? lakes.length : 0,
+            high_risk: Array.isArray(lakes)
+              ? lakes.filter((l) => calculateRisk(l.area_ha, l.risk_level) === 'High').length
+              : 0,
+          }}
           onNavigateTab={(tabId) => setActiveTab(tabId)}
         />
       </ErrorBoundary>

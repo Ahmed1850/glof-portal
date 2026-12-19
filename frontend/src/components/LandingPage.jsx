@@ -311,7 +311,7 @@ export default function LandingPage({ onLaunch, onEnter, stats, telemetry }) {
             <IconMountain size={21} color="#5eead4" />
           </motion.div>
           <div>
-            <div style={{ fontFamily: 'var(--font-display)', fontWeight: 700, fontSize: 17, letterSpacing: '-0.01em' }}>GLOF Portal</div>
+            <div style={{ fontFamily: 'var(--font-display)', fontWeight: 700, fontSize: 17, letterSpacing: '-0.01em' }}>GLOF-EYE</div>
             <div className="mono-label" style={{ fontSize: 10, color: '#5eead4' }}>PNDDT · Disaster Digital Twin</div>
           </div>
         </div>
@@ -573,7 +573,7 @@ export default function LandingPage({ onLaunch, onEnter, stats, telemetry }) {
           fontSize: 12.5, color: '#5b7690', position: 'relative', zIndex: 10, flexWrap: 'wrap', gap: 10,
         }}
       >
-        <div className="mono-label" style={{ fontWeight: 600 }}>GLOF PORTAL</div>
+        <div className="mono-label" style={{ fontWeight: 600 }}>GLOF-EYE</div>
         <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
           <motion.span
             animate={{ opacity: [1, 0.4, 1] }}
