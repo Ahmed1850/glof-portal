@@ -156,10 +156,16 @@ function buildLakesGeoJson(lakes, calculateRisk) {
   };
 }
 
+const TERRARIUM_DEM_URL = 'https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png';
+const ESRI_CONTOURS_URL = 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Topo_Map/MapServer/tile/{z}/{y}/{x}';
+const ESRI_HILLSHADE_URL = 'https://server.arcgisonline.com/ArcGIS/rest/services/Elevation/World_Hillshade/MapServer/tile/{z}/{y}/{x}';
+const MAPLIBRE_GLYPHS_URL = 'https://demotiles.maplibre.org/font/{fontstack}/{range}.pbf';
+
 function buildKeylessStyle(basemapMode) {
   const bm = BASEMAP_MODES.find((b) => b.id === basemapMode) || BASEMAP_MODES[0];
   return {
     version: 8,
+    glyphs: MAPLIBRE_GLYPHS_URL,
     sources: {
       'esri-basemap': {
         type: 'raster',
@@ -170,11 +176,26 @@ function buildKeylessStyle(basemapMode) {
       },
       'terrain-dem': {
         type: 'raster-dem',
-        tiles: ['https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png'],
+        tiles: [TERRARIUM_DEM_URL],
         encoding: 'terrarium',
         tileSize: 256,
         maxzoom: 14,
         attribution: 'Mapzen / AWS Open Data Terrarium DEM',
+      },
+      'hillshade-dem': {
+        type: 'raster-dem',
+        tiles: [TERRARIUM_DEM_URL],
+        encoding: 'terrarium',
+        tileSize: 256,
+        maxzoom: 14,
+        attribution: 'Mapzen / AWS Open Data Terrarium DEM',
+      },
+      'elevation-contours': {
+        type: 'raster',
+        tiles: [ESRI_CONTOURS_URL],
+        tileSize: 256,
+        maxzoom: 17,
+        attribution: 'Esri Topographic Contours & Elevation',
       },
     },
     layers: [
@@ -184,13 +205,23 @@ function buildKeylessStyle(basemapMode) {
         source: 'esri-basemap',
       },
       {
+        id: 'elevation-contours-layer',
+        type: 'raster',
+        source: 'elevation-contours',
+        paint: {
+          'raster-opacity': 0.32,
+          'raster-contrast': 0.15,
+        },
+      },
+      {
         id: 'terrain-hillshade',
         type: 'hillshade',
-        source: 'terrain-dem',
+        source: 'hillshade-dem',
         paint: {
-          'hillshade-exaggeration': 0.32,
+          'hillshade-exaggeration': 0.42,
           'hillshade-shadow-color': '#060b13',
           'hillshade-highlight-color': '#e0f2fe',
+          'hillshade-accent-color': '#38bdf8',
         },
       },
     ],
@@ -228,6 +259,10 @@ export default function Terrain3DView({
 
   const [basemapMode, setBasemapMode] = useState('imagery');
   const [terrainExaggeration, setTerrainExaggeration] = useState(1.6);
+  const [showDemTerrain, setShowDemTerrain] = useState(true);
+  const [showHillshade, setShowHillshade] = useState(true);
+  const [showContours, setShowContours] = useState(true);
+  const [showLakes3D, setShowLakes3D] = useState(true);
 
   const [arcgisManifest, setArcgisManifest] = useState({ available: false, assets: [] });
   const [arcgisEnabled, setArcgisEnabled] = useState({});
@@ -254,6 +289,14 @@ export default function Terrain3DView({
   basemapModeRef.current = basemapMode;
   const terrainExaggerationRef = useRef(terrainExaggeration);
   terrainExaggerationRef.current = terrainExaggeration;
+  const showDemTerrainRef = useRef(showDemTerrain);
+  showDemTerrainRef.current = showDemTerrain;
+  const showHillshadeRef = useRef(showHillshade);
+  showHillshadeRef.current = showHillshade;
+  const showContoursRef = useRef(showContours);
+  showContoursRef.current = showContours;
+  const showLakes3DRef = useRef(showLakes3D);
+  showLakes3DRef.current = showLakes3D;
   const arcgisEnabledRef = useRef(arcgisEnabled);
   arcgisEnabledRef.current = arcgisEnabled;
   const arcgisDataMapRef = useRef(arcgisDataMap);
@@ -417,35 +460,104 @@ export default function Terrain3DView({
         if (!map.getSource('terrain-dem')) {
           map.addSource('terrain-dem', {
             type: 'raster-dem',
-            tiles: ['https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png'],
+            tiles: [TERRARIUM_DEM_URL],
             encoding: 'terrarium',
             tileSize: 256,
             maxzoom: 14,
             attribution: 'Mapzen / AWS Open Data Terrarium DEM',
           });
         }
-        if (
-          !map.getLayer('terrain-hillshade') &&
-          (!basemapStyleRef.current || basemapModeRef.current === 'hillshade')
-        ) {
-          const beforeId = map.getLayer('glof-lakes-extrusion') ? 'glof-lakes-extrusion' : undefined;
+        if (!map.getSource('hillshade-dem')) {
+          map.addSource('hillshade-dem', {
+            type: 'raster-dem',
+            tiles: [TERRARIUM_DEM_URL],
+            encoding: 'terrarium',
+            tileSize: 256,
+            maxzoom: 14,
+            attribution: 'Mapzen / AWS Open Data Terrarium DEM',
+          });
+        }
+        if (!map.getSource('elevation-contours')) {
+          map.addSource('elevation-contours', {
+            type: 'raster',
+            tiles: [ESRI_CONTOURS_URL],
+            tileSize: 256,
+            maxzoom: 17,
+            attribution: 'Esri Topographic Contours & Elevation',
+          });
+        }
+        const beforeId = map.getLayer('glof-lakes-extrusion') ? 'glof-lakes-extrusion' : undefined;
+        if (!map.getLayer('elevation-contours-layer')) {
           map.addLayer(
             {
-              id: 'terrain-hillshade',
-              type: 'hillshade',
-              source: 'terrain-dem',
+              id: 'elevation-contours-layer',
+              type: 'raster',
+              source: 'elevation-contours',
+              layout: { visibility: showContoursRef.current ? 'visible' : 'none' },
               paint: {
-                'hillshade-exaggeration': 0.32,
-                'hillshade-shadow-color': '#060b13',
-                'hillshade-highlight-color': '#e0f2fe',
+                'raster-opacity': 0.32,
+                'raster-contrast': 0.15,
               },
             },
             beforeId,
           );
+        } else {
+          map.setLayoutProperty(
+            'elevation-contours-layer',
+            'visibility',
+            showContoursRef.current ? 'visible' : 'none',
+          );
         }
-        map.setTerrain({ source: 'terrain-dem', exaggeration: terrainExaggerationRef.current });
+        if (!map.getLayer('terrain-hillshade')) {
+          map.addLayer(
+            {
+              id: 'terrain-hillshade',
+              type: 'hillshade',
+              source: 'hillshade-dem',
+              layout: { visibility: showHillshadeRef.current ? 'visible' : 'none' },
+              paint: {
+                'hillshade-exaggeration': 0.42,
+                'hillshade-shadow-color': '#060b13',
+                'hillshade-highlight-color': '#e0f2fe',
+                'hillshade-accent-color': '#38bdf8',
+              },
+            },
+            beforeId,
+          );
+        } else {
+          map.setLayoutProperty(
+            'terrain-hillshade',
+            'visibility',
+            showHillshadeRef.current ? 'visible' : 'none',
+          );
+        }
+        if (showDemTerrainRef.current) {
+          map.setTerrain({ source: 'terrain-dem', exaggeration: terrainExaggerationRef.current });
+        } else {
+          map.setTerrain(null);
+        }
       } catch {
-        // graceful no-op
+        // Fallback to Esri World Hillshade raster if DEM terrain fails
+        try {
+          if (!map.getSource('esri-hillshade-fallback')) {
+            map.addSource('esri-hillshade-fallback', {
+              type: 'raster',
+              tiles: [ESRI_HILLSHADE_URL],
+              tileSize: 256,
+              maxzoom: 16,
+            });
+          }
+          if (!map.getLayer('esri-hillshade-fallback-layer')) {
+            map.addLayer({
+              id: 'esri-hillshade-fallback-layer',
+              type: 'raster',
+              source: 'esri-hillshade-fallback',
+              paint: { 'raster-opacity': 0.45 },
+            });
+          }
+        } catch {
+          // graceful no-op
+        }
       }
       try {
         map.setSky?.({
@@ -686,18 +798,42 @@ export default function Terrain3DView({
     }
   }, [basemapMode, mapReady]);
 
-  // Update terrain exaggeration slider
+  // Update terrain exaggeration slider & 3D DEM toggle
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !mapReady) return;
     try {
-      if (map.getSource('terrain-dem')) {
+      if (showDemTerrain && map.getSource('terrain-dem')) {
         map.setTerrain({ source: 'terrain-dem', exaggeration: terrainExaggeration });
+      } else {
+        map.setTerrain(null);
       }
     } catch {
       // ignore if terrain not attached
     }
-  }, [terrainExaggeration, mapReady]);
+  }, [terrainExaggeration, showDemTerrain, mapReady]);
+
+  // Toggle elevation hillshade, contours, and 3D lake volume layers dynamically
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !mapReady) return;
+    try {
+      if (map.getLayer('terrain-hillshade')) {
+        map.setLayoutProperty('terrain-hillshade', 'visibility', showHillshade ? 'visible' : 'none');
+      }
+      if (map.getLayer('elevation-contours-layer')) {
+        map.setLayoutProperty('elevation-contours-layer', 'visibility', showContours ? 'visible' : 'none');
+      }
+      const lakeVis = showLakes3D ? 'visible' : 'none';
+      for (const id of ['glof-lakes-extrusion', 'glof-lakes-circles', 'glof-lakes-labels']) {
+        if (map.getLayer(id)) {
+          map.setLayoutProperty(id, 'visibility', lakeVis);
+        }
+      }
+    } catch {
+      // graceful no-op
+    }
+  }, [showHillshade, showContours, showLakes3D, mapReady]);
 
   // Sync GEE XYZ raster overlay
   useEffect(() => {
@@ -1021,6 +1157,39 @@ export default function Terrain3DView({
               </>
             )}
           </div>
+        </div>
+
+        {/* Elevation & Hazard Layer Toggles */}
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', paddingTop: 4, borderTop: `1px solid ${pal.border}` }}>
+          <span className="mono-label" style={{ fontSize: 10, color: '#0088FF', fontWeight: 700 }}>
+            Elevation Layers:
+          </span>
+          {[
+            { id: 'dem', label: '3D DEM Mesh', active: showDemTerrain, toggle: () => setShowDemTerrain((v) => !v) },
+            { id: 'hillshade', label: 'Relief Hillshade', active: showHillshade, toggle: () => setShowHillshade((v) => !v) },
+            { id: 'contours', label: 'Topo Contours', active: showContours, toggle: () => setShowContours((v) => !v) },
+            { id: 'lakes3d', label: 'Glacial Lake 3D', active: showLakes3D, toggle: () => setShowLakes3D((v) => !v) },
+          ].map((lyr) => (
+            <button
+              key={lyr.id}
+              type="button"
+              aria-pressed={lyr.active}
+              onClick={lyr.toggle}
+              style={{
+                padding: '5px 11px',
+                borderRadius: 999,
+                border: lyr.active ? '1px solid #0088FF' : `1px solid ${pal.border}`,
+                background: lyr.active ? 'rgba(0,136,255,0.18)' : pal.panelAlt,
+                color: lyr.active ? '#38bdf8' : pal.mid,
+                fontSize: 11.5,
+                fontWeight: 700,
+                cursor: 'pointer',
+              }}
+            >
+              {lyr.active ? '✓ ' : ''}
+              {lyr.label}
+            </button>
+          ))}
         </div>
 
         {/* ArcGIS Pro Exported Layers Strip */}
