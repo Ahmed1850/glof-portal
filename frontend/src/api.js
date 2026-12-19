@@ -922,3 +922,15 @@ export async function fetchGeeCatchmentMetrics(params = {}, options = {}) {
     };
   }
 }
+
+
+/**
+ * Send a message to the server-side GLOF-EYE Gemini AI Copilot (`POST /api/gemini-chat`).
+ */
+export async function sendGeminiChat(payload, options = {}) {
+  const opts = normalizeOptions(options);
+  return apiPost('/api/gemini-chat', payload, {
+    timeout: 30000,
+    ...opts,
+  });
+}

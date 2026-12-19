@@ -18,6 +18,7 @@ from app.api.routers.early_warning import router as early_warning_router
 from app.api.routers.reports import router as reports_router
 from app.api.routers.analytics import router as analytics_router
 from app.api.routers.ogc import router as ogc_router
+from app.api.routers.gemini_chat import router as gemini_chat_router
 from app.db.base import Base
 from app.db.session import engine, SessionLocal, USE_POSTGIS
 
@@ -142,6 +143,7 @@ app.include_router(early_warning_router)
 app.include_router(reports_router)
 app.include_router(analytics_router)
 app.include_router(ogc_router)
+app.include_router(gemini_chat_router)
 
 
 def _seed_and_backfill_geometries():

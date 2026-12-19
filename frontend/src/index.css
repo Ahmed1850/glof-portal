@@ -1,3 +1,26 @@
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
+
+
+@keyframes glof-ai-pulse {
+  0% {
+    box-shadow: 0 0 0 0 rgba(0, 136, 255, 0.75);
+    transform: translateZ(0) scale(1);
+  }
+  50% {
+    box-shadow: 0 0 0 12px rgba(0, 136, 255, 0);
+    transform: translateZ(0) scale(1.006);
+  }
+  100% {
+    box-shadow: 0 0 0 0 rgba(0, 136, 255, 0);
+    transform: translateZ(0) scale(1);
+  }
+}
+
+.glof-ai-highlight-pulse {
+  outline: 2px solid #0088FF !important;
+  outline-offset: 2px;
+  animation: glof-ai-pulse 900ms cubic-bezier(0.22, 1, 0.36, 1) 2;
+  will-change: transform, box-shadow;
+}

@@ -308,6 +308,21 @@ export default function Terrain3DView({
   const geeTileMetaRef = useRef(geeTileMeta);
   geeTileMetaRef.current = geeTileMeta;
 
+  // Listen for Gemini Copilot layer toggle commands without lifting 3D state to App.jsx
+  useEffect(() => {
+    const onCopilotAction = (evt) => {
+      const detail = evt?.detail;
+      if (!detail || detail.type !== 'toggle_map_layer') return;
+      const on = Boolean(detail.enabled);
+      if (detail.layer_name === '3d_dem') setShowDemTerrain(on);
+      else if (detail.layer_name === 'hillshade') setShowHillshade(on);
+      else if (detail.layer_name === 'contours') setShowContours(on);
+      else if (detail.layer_name === 'lakes_3d') setShowLakes3D(on);
+    };
+    window.addEventListener('glof:copilot-action', onCopilotAction);
+    return () => window.removeEventListener('glof:copilot-action', onCopilotAction);
+  }, []);
+
   // Fetch ArcGIS Pro asset manifest once
   useEffect(() => {
     const controller = new AbortController();

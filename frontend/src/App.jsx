@@ -3,6 +3,8 @@ import axios from 'axios';
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
 import LandingPage from './components/LandingPage';
 import { useToast } from './components/ToastProvider';
+import ErrorBoundary from './components/ErrorBoundary';
+import GeminiCopilot from './components/GeminiCopilot';
 import {
   IconCube3D,
   IconDashboard,
@@ -1817,6 +1819,17 @@ function AppContent() {
           </div>
         )}
       </aside>
+
+      {/* Isolated, fault-tolerant GLOF-EYE AI Copilot */}
+      <ErrorBoundary label="GLOF-EYE AI Copilot">
+        <GeminiCopilot
+          activeTab={activeTab}
+          activeTabLabel={activeMeta?.navLabel || activeMeta?.title || activeTab}
+          selectedLake={selectedLake}
+          kpis={{ total_lakes: lakes.length, high_risk: highRiskCount }}
+          onNavigateTab={(tabId) => setActiveTab(tabId)}
+        />
+      </ErrorBoundary>
     </div>
   );
 }
