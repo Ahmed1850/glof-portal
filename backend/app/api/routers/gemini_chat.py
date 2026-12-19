@@ -8,10 +8,16 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from dotenv import load_dotenv
 from fastapi import APIRouter, Request
 from pydantic import BaseModel, Field
+
+# Load root .env if present (gitignored; Render uses Dashboard Environment vars)
+load_dotenv(Path(__file__).resolve().parents[4] / ".env")
+load_dotenv()
 
 router = APIRouter(prefix="/api", tags=["Gemini Copilot"])
 
@@ -278,13 +284,27 @@ def _call_gemini_sync(api_key: str, model_name: str, prompt_text: str) -> Dict[s
     from google import genai  # Official Google Gen AI SDK
 
     client = genai.Client(api_key=api_key)
-    interaction = client.interactions.create(
-        model=model_name,
-        input=prompt_text,
-        system_instruction=SYSTEM_PROMPT,
-        tools=GEMINI_TOOLS,
-        store=False,
-    )
+    models_to_try = [model_name]
+    if model_name != "gemini-3.5-flash-lite":
+        models_to_try.append("gemini-3.5-flash-lite")
+
+    interaction = None
+    last_err = None
+    for m in models_to_try:
+        try:
+            interaction = client.interactions.create(
+                model=m,
+                input=prompt_text,
+                system_instruction=SYSTEM_PROMPT,
+                tools=GEMINI_TOOLS,
+                store=False,
+            )
+            break
+        except Exception as e:
+            last_err = e
+            continue
+    if interaction is None:
+        raise last_err or RuntimeError("All Gemini models unavailable")
 
     reply_text = getattr(interaction, "output_text", None) or ""
     raw_calls: List[Dict[str, Any]] = []
